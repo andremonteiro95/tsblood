@@ -1,0 +1,74 @@
+namespace tsblood
+
+test "scanner keywords and identifiers match tsrs" {
+    let s: tsblood.scanner.Scanner = tsblood.scanner.Scanner.new()
+    let src: [u8] = b"source sourceValue async await satisfies override"
+    assert s.scan(src) is .SourceKeyword
+    assert s.scan(src) is .Identifier
+    assert s.scan(src) is .AsyncKeyword
+    assert s.scan(src) is .AwaitKeyword
+    assert s.scan(src) is .SatisfiesKeyword
+    assert s.scan(src) is .OverrideKeyword
+    assert s.scan(src) is .EndOfFile
+}
+
+test "scanner mark rewind restores token and comment directives" {
+    let s: tsblood.scanner.Scanner = tsblood.scanner.Scanner.new()
+    let src: [u8] = b"a // @ts-ignore\nb /* @ts-expect-error */ c"
+    assert s.scan(src) is .Identifier
+    let st: tsblood.scanner.ScannerState = s.mark()
+    assert s.scan(src) is .Identifier
+    assert s.directive_count == 1
+    assert s.scan(src) is .Identifier
+    assert s.directive_count == 2
+    s.rewind(st)
+    assert s.directive_count == 0
+    assert s.scan(src) is .Identifier
+    assert s.directive_count == 1
+}
+
+test "scanner regex template and greater rescan" {
+    let s: tsblood.scanner.Scanner = tsblood.scanner.Scanner.new()
+    let src: [u8] = b"/[a/b]+/gi `hi ${x}` >>>= 1"
+    assert s.scan(src) is .Slash
+    assert s.re_scan_slash_token(src) is .RegularExpressionLiteral
+    assert s.scan(src) is .TemplateHead
+    assert s.scan(src) is .Identifier
+    assert s.scan(src) is .CloseBrace
+    assert s.re_scan_template_token(src) is .TemplateTail
+    assert s.scan(src) is .GreaterThan
+    assert s.re_scan_greater_token(src) is .GreaterThanGreaterThanGreaterThanEquals
+    assert s.scan(src) is .NumericLiteral
+    assert s.scan(src) is .EndOfFile
+}
+
+test "parser declarations generics mapped and conditional types" {
+    let src: [u8] = b"export interface Box<T extends string = 'a'> { readonly value?: T; [k: string]: unknown }\nexport type MapKeys<T> = { -readonly [K in keyof T as `k_${K & string}`]-?: T[K] extends infer U ? U : never };\nexport async function run<const T>(x: T): Promise<T> { const y = <T>x; return y satisfies T; }"
+    let arena: tsblood.ast.AstArena = tsblood.parser.parse_source_file(src)
+    assert arena.diagnostics.len() == 0
+    assert arena.statement_count() == 3
+    let sf: tsblood.ast.AstNode = arena.nodes[arena.root.raw.to_u64()]
+    let s0: tsblood.ast.AstNode = arena.nodes[arena.children[sf.a.to_u64()].to_u64()]
+    let s1: tsblood.ast.AstNode = arena.nodes[arena.children[sf.a.to_u64() + 1].to_u64()]
+    let s2: tsblood.ast.AstNode = arena.nodes[arena.children[sf.a.to_u64() + 2].to_u64()]
+    assert s0.kind is .InterfaceDeclaration
+    assert s1.kind is .TypeAliasDeclaration
+    assert s2.kind is .FunctionDeclaration
+}
+
+test "parser classes decorators arrows and generic call speculation" {
+    let src: [u8] = b"@sealed export abstract class Repo<T> extends Base<T> implements Store { static { init(); } private accessor count: number = 0; override get size(): number { return this.count; } async fetch<U>(fn: (x: T) => U): Promise<U> { const r = a < b && c > d; const g = call<U>(x => x); return g; } }"
+    let arena: tsblood.ast.AstArena = tsblood.parser.parse_source_file(src)
+    assert arena.diagnostics.len() == 0
+    assert arena.statement_count() == 1
+    let sf: tsblood.ast.AstNode = arena.nodes[arena.root.raw.to_u64()]
+    let s0: tsblood.ast.AstNode = arena.nodes[arena.children[sf.a.to_u64()].to_u64()]
+    assert s0.kind is .ClassDeclaration
+}
+
+test "parser type predicates asserts using and import attributes" {
+    let src: [u8] = b"import type { Foo } from './foo' with { type: 'json' };\nfunction isStr(x: unknown): x is string { return typeof x === 'string'; }\nfunction assertOk(x: unknown): asserts x is number { using h = open(); if (!h) throw new Error(); }"
+    let arena: tsblood.ast.AstArena = tsblood.parser.parse_source_file(src)
+    assert arena.diagnostics.len() == 0
+    assert arena.statement_count() == 3
+}

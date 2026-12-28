@@ -1,0 +1,69 @@
+namespace tsblood
+
+test "checker hash-consing deduplicates identical structural types" {
+    let g: tsblood.checker.SharedTypeGraph = tsblood.checker.SharedTypeGraph.new()
+    let o1: u32 = g.mk_object([
+        tsblood.checker.PropEntry { name_id: 2, ty: tsblood.checker.ID_STRING, flags: 0 },
+        tsblood.checker.PropEntry { name_id: 1, ty: tsblood.checker.ID_NUMBER, flags: 0 },
+    ], tsblood.checker.NONE_ID)
+    let o2: u32 = g.mk_object([
+        tsblood.checker.PropEntry { name_id: 1, ty: tsblood.checker.ID_NUMBER, flags: 0 },
+        tsblood.checker.PropEntry { name_id: 2, ty: tsblood.checker.ID_STRING, flags: 0 },
+    ], tsblood.checker.NONE_ID)
+    assert o1 == o2
+    let u1: u32 = g.mk_union([tsblood.checker.ID_STRING, tsblood.checker.ID_NUMBER, tsblood.checker.ID_NEVER])
+    let u2: u32 = g.mk_union([tsblood.checker.ID_NUMBER, tsblood.checker.ID_STRING])
+    assert u1 == u2
+}
+
+test "checker structural subtyping contravariance generics and cycles" {
+    let g: tsblood.checker.SharedTypeGraph = tsblood.checker.SharedTypeGraph.new()
+    let sub_obj: u32 = g.mk_object([
+        tsblood.checker.PropEntry { name_id: 1, ty: g.mk_num_lit(42), flags: 0 },
+        tsblood.checker.PropEntry { name_id: 2, ty: tsblood.checker.ID_STRING, flags: 0 },
+    ], tsblood.checker.NONE_ID)
+    let sup_obj: u32 = g.mk_object([
+        tsblood.checker.PropEntry { name_id: 1, ty: tsblood.checker.ID_NUMBER, flags: 0 },
+        tsblood.checker.PropEntry { name_id: 3, ty: tsblood.checker.ID_BOOL, flags: tsblood.checker.PROP_OPTIONAL },
+    ], tsblood.checker.NONE_ID)
+    let loc: tsblood.checker.LocalChecker = tsblood.checker.LocalChecker.new(g)
+    assert tsblood.checker.is_subtype_plain(g, mut loc, sub_obj, sup_obj, 0)
+    assert !tsblood.checker.is_subtype_plain(g, mut loc, sup_obj, sub_obj, 0)
+
+    // Function contravariance: (x: number | string) => 42 <: (x: number) => number
+    let u_ns: u32 = g.mk_union([tsblood.checker.ID_NUMBER, tsblood.checker.ID_STRING])
+    let f_sub: u32 = g.mk_function([tsblood.checker.ParamEntry { ty: u_ns, flags: 0 }], g.mk_num_lit(42))
+    let f_sup: u32 = g.mk_function([tsblood.checker.ParamEntry { ty: tsblood.checker.ID_NUMBER, flags: 0 }], tsblood.checker.ID_NUMBER)
+    let loc2: tsblood.checker.LocalChecker = tsblood.checker.LocalChecker.new(g)
+    assert tsblood.checker.is_subtype_plain(g, mut loc2, f_sub, f_sup, 0)
+    assert !tsblood.checker.is_subtype_plain(g, mut loc2, f_sup, f_sub, 0)
+}
+
+test "checker plain and effectful paths agree across workload" {
+    let g: tsblood.checker.SharedTypeGraph = tsblood.checker.build_workload(16, 64)
+    let s1: tsblood.checker.CheckStats = tsblood.checker.check_file_range_plain(g, 0, 16)
+    let s2: tsblood.checker.CheckStats = provide { tsblood.checker.CheckDiag.Noop } {
+        tsblood.checker.check_file_range_effectful(g, 0, 16)
+    }
+    assert s1.total == 1024
+    assert s1.passed == s2.passed
+    assert s1.failed == s2.failed
+    assert s1.checksum == s2.checksum
+}
+
+test "checker parallel 4 workers matches single-threaded pass/fail counts" {
+    let g: tsblood.checker.SharedTypeGraph = tsblood.checker.build_workload(32, 64)
+    provide { std.tasks.PoolTasks } {
+        let s1: tsblood.checker.CheckStats = tsblood.checker.run_parallel_plain(g, 1)
+        let s4: tsblood.checker.CheckStats = tsblood.checker.run_parallel_plain(g, 4)
+        let se: tsblood.checker.CheckStats = tsblood.checker.run_parallel_effectful(g, 4)
+        let sm: tsblood.checker.CheckStats = tsblood.checker.run_parallel_shared_mutex(g, 4)
+        assert s1.total == 2048
+        assert s1.passed == s4.passed
+        assert s1.failed == s4.failed
+        assert s1.passed == se.passed
+        assert s1.failed == se.failed
+        assert s1.passed == sm.passed
+        assert s1.failed == sm.failed
+    }
+}

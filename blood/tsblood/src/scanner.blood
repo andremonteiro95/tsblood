@@ -1,0 +1,1040 @@
+namespace tsblood.scanner
+
+pub const TOKEN_FLAG_NONE: u16 = 0
+pub const TOKEN_FLAG_PRECEDING_LINE_BREAK: u16 = 1 << 0
+pub const TOKEN_FLAG_UNTERMINATED: u16 = 1 << 1
+pub const TOKEN_FLAG_EXTENDED_UNICODE_ESCAPE: u16 = 1 << 2
+pub const TOKEN_FLAG_SCIENTIFIC: u16 = 1 << 3
+pub const TOKEN_FLAG_OCTAL: u16 = 1 << 4
+pub const TOKEN_FLAG_HEX_SPECIFIER: u16 = 1 << 5
+pub const TOKEN_FLAG_BINARY_SPECIFIER: u16 = 1 << 6
+pub const TOKEN_FLAG_OCTAL_SPECIFIER: u16 = 1 << 7
+pub const TOKEN_FLAG_NUMERIC_SEPARATOR: u16 = 1 << 8
+pub const TOKEN_FLAG_CONTAINS_ESCAPE: u16 = 1 << 9
+
+@derive(Copy, Eq, Show)
+pub struct ScannerState {
+    pub pos: u64
+    pub full_start_pos: u64
+    pub token_start: u64
+    pub token: tsblood.kind.Kind
+    pub token_flags: u16
+    pub directive_count: u32
+}
+
+@derive(Copy, Eq, Show)
+pub struct Scanner {
+    pub pos: u64
+    pub full_start_pos: u64
+    pub token_start: u64
+    pub token: tsblood.kind.Kind
+    pub token_flags: u16
+    pub directive_count: u32
+    pub error_count: u32
+}
+
+pub fn Scanner.new() -> Scanner {
+    Scanner {
+        pos: 0,
+        full_start_pos: 0,
+        token_start: 0,
+        token: tsblood.kind.Kind.Unknown,
+        token_flags: 0,
+        directive_count: 0,
+        error_count: 0,
+    }
+}
+
+@inline
+pub fn Scanner.mark(s: Scanner) -> ScannerState {
+    ScannerState {
+        pos: s.pos,
+        full_start_pos: s.full_start_pos,
+        token_start: s.token_start,
+        token: s.token,
+        token_flags: s.token_flags,
+        directive_count: s.directive_count,
+    }
+}
+
+@inline
+pub fn Scanner.rewind(mut s: Scanner, st: ScannerState) {
+    s.pos = st.pos
+    s.full_start_pos = st.full_start_pos
+    s.token_start = st.token_start
+    s.token = st.token
+    s.token_flags = st.token_flags
+    s.directive_count = st.directive_count
+}
+
+@inline
+pub fn Scanner.has_preceding_line_break(s: Scanner) -> bool {
+    (s.token_flags & TOKEN_FLAG_PRECEDING_LINE_BREAK) != 0
+}
+
+@inline
+priv fn is_ascii_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+@inline
+priv fn is_hex_digit(c: u8) -> bool {
+    (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+}
+
+@inline
+priv fn is_ident_start_ascii(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '$'
+}
+
+@inline
+priv fn is_ident_part_ascii(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '$'
+}
+
+@inline
+priv fn eq_bytes(src: [u8], off: u64, lit: [u8]) -> bool {
+    let n: u64 = lit.len()
+    for i in 0..n {
+        if src[off + i] != lit[i] { return false }
+    }
+    true
+}
+
+/// Fast length + first-byte keyword lookup matching all 85 TypeScript keywords in `tsrs_scanner`.
+pub fn lookup_keyword(src: [u8], start: u64, end: u64) -> tsblood.kind.Kind {
+    let len: u64 = end - start
+    if len < 2 || len > 11 { return .Identifier }
+    let c0: u8 = src[start]
+    if c0 < 'a' || c0 > 'z' { return .Identifier }
+    match len {
+        2 => {
+            let c1: u8 = src[start + 1]
+            if c0 == 'a' && c1 == 's' { return .AsKeyword }
+            if c0 == 'd' && c1 == 'o' { return .DoKeyword }
+            if c0 == 'i' {
+                if c1 == 'f' { return .IfKeyword }
+                if c1 == 'n' { return .InKeyword }
+                if c1 == 's' { return .IsKeyword }
+            }
+            if c0 == 'o' && c1 == 'f' { return .OfKeyword }
+            .Identifier
+        },
+        3 => {
+            match c0 {
+                'a' => if eq_bytes(src, start, b"any") { .AnyKeyword } else { .Identifier },
+                'f' => if eq_bytes(src, start, b"for") { .ForKeyword } else { .Identifier },
+                'g' => if eq_bytes(src, start, b"get") { .GetKeyword } else { .Identifier },
+                'l' => if eq_bytes(src, start, b"let") { .LetKeyword } else { .Identifier },
+                'n' => if eq_bytes(src, start, b"new") { .NewKeyword } else { .Identifier },
+                'o' => if eq_bytes(src, start, b"out") { .OutKeyword } else { .Identifier },
+                's' => if eq_bytes(src, start, b"set") { .SetKeyword } else { .Identifier },
+                't' => if eq_bytes(src, start, b"try") { .TryKeyword } else { .Identifier },
+                'v' => if eq_bytes(src, start, b"var") { .VarKeyword } else { .Identifier },
+                _ => .Identifier,
+            }
+        },
+        4 => {
+            match c0 {
+                'c' => if eq_bytes(src, start, b"case") { .CaseKeyword } else { .Identifier },
+                'e' => {
+                    if eq_bytes(src, start, b"else") { return .ElseKeyword }
+                    if eq_bytes(src, start, b"enum") { return .EnumKeyword }
+                    .Identifier
+                },
+                'f' => if eq_bytes(src, start, b"from") { .FromKeyword } else { .Identifier },
+                'n' => if eq_bytes(src, start, b"null") { .NullKeyword } else { .Identifier },
+                't' => {
+                    if eq_bytes(src, start, b"this") { return .ThisKeyword }
+                    if eq_bytes(src, start, b"true") { return .TrueKeyword }
+                    if eq_bytes(src, start, b"type") { return .TypeKeyword }
+                    .Identifier
+                },
+                'v' => if eq_bytes(src, start, b"void") { .VoidKeyword } else { .Identifier },
+                'w' => if eq_bytes(src, start, b"with") { .WithKeyword } else { .Identifier },
+                _ => .Identifier,
+            }
+        },
+        5 => {
+            match c0 {
+                'a' => {
+                    if eq_bytes(src, start, b"async") { return .AsyncKeyword }
+                    if eq_bytes(src, start, b"await") { return .AwaitKeyword }
+                    .Identifier
+                },
+                'b' => if eq_bytes(src, start, b"break") { .BreakKeyword } else { .Identifier },
+                'c' => {
+                    if eq_bytes(src, start, b"catch") { return .CatchKeyword }
+                    if eq_bytes(src, start, b"class") { return .ClassKeyword }
+                    if eq_bytes(src, start, b"const") { return .ConstKeyword }
+                    .Identifier
+                },
+                'd' => if eq_bytes(src, start, b"defer") { .DeferKeyword } else { .Identifier },
+                'f' => if eq_bytes(src, start, b"false") { .FalseKeyword } else { .Identifier },
+                'i' => if eq_bytes(src, start, b"infer") { .InferKeyword } else { .Identifier },
+                'k' => if eq_bytes(src, start, b"keyof") { .KeyOfKeyword } else { .Identifier },
+                'n' => if eq_bytes(src, start, b"never") { .NeverKeyword } else { .Identifier },
+                's' => if eq_bytes(src, start, b"super") { .SuperKeyword } else { .Identifier },
+                't' => if eq_bytes(src, start, b"throw") { .ThrowKeyword } else { .Identifier },
+                'u' => if eq_bytes(src, start, b"using") { .UsingKeyword } else { .Identifier },
+                'w' => if eq_bytes(src, start, b"while") { .WhileKeyword } else { .Identifier },
+                'y' => if eq_bytes(src, start, b"yield") { .YieldKeyword } else { .Identifier },
+                _ => .Identifier,
+            }
+        },
+        6 => {
+            match c0 {
+                'a' => if eq_bytes(src, start, b"assert") { .AssertKeyword } else { .Identifier },
+                'b' => if eq_bytes(src, start, b"bigint") { .BigIntKeyword } else { .Identifier },
+                'd' => if eq_bytes(src, start, b"delete") { .DeleteKeyword } else { .Identifier },
+                'e' => if eq_bytes(src, start, b"export") { .ExportKeyword } else { .Identifier },
+                'g' => if eq_bytes(src, start, b"global") { .GlobalKeyword } else { .Identifier },
+                'i' => if eq_bytes(src, start, b"import") { .ImportKeyword } else { .Identifier },
+                'm' => if eq_bytes(src, start, b"module") { .ModuleKeyword } else { .Identifier },
+                'n' => if eq_bytes(src, start, b"number") { .NumberKeyword } else { .Identifier },
+                'o' => if eq_bytes(src, start, b"object") { .ObjectKeyword } else { .Identifier },
+                'p' => if eq_bytes(src, start, b"public") { .PublicKeyword } else { .Identifier },
+                'r' => if eq_bytes(src, start, b"return") { .ReturnKeyword } else { .Identifier },
+                's' => {
+                    if eq_bytes(src, start, b"source") { return .SourceKeyword }
+                    if eq_bytes(src, start, b"static") { return .StaticKeyword }
+                    if eq_bytes(src, start, b"string") { return .StringKeyword }
+                    if eq_bytes(src, start, b"switch") { return .SwitchKeyword }
+                    if eq_bytes(src, start, b"symbol") { return .SymbolKeyword }
+                    .Identifier
+                },
+                't' => if eq_bytes(src, start, b"typeof") { .TypeOfKeyword } else { .Identifier },
+                'u' => if eq_bytes(src, start, b"unique") { .UniqueKeyword } else { .Identifier },
+                _ => .Identifier,
+            }
+        },
+        7 => {
+            match c0 {
+                'a' => if eq_bytes(src, start, b"asserts") { .AssertsKeyword } else { .Identifier },
+                'b' => if eq_bytes(src, start, b"boolean") { .BooleanKeyword } else { .Identifier },
+                'd' => {
+                    if eq_bytes(src, start, b"declare") { return .DeclareKeyword }
+                    if eq_bytes(src, start, b"default") { return .DefaultKeyword }
+                    .Identifier
+                },
+                'e' => if eq_bytes(src, start, b"extends") { .ExtendsKeyword } else { .Identifier },
+                'f' => if eq_bytes(src, start, b"finally") { .FinallyKeyword } else { .Identifier },
+                'p' => {
+                    if eq_bytes(src, start, b"package") { return .PackageKeyword }
+                    if eq_bytes(src, start, b"private") { return .PrivateKeyword }
+                    .Identifier
+                },
+                'r' => if eq_bytes(src, start, b"require") { .RequireKeyword } else { .Identifier },
+                'u' => if eq_bytes(src, start, b"unknown") { .UnknownKeyword } else { .Identifier },
+                _ => .Identifier,
+            }
+        },
+        8 => {
+            match c0 {
+                'a' => {
+                    if eq_bytes(src, start, b"abstract") { return .AbstractKeyword }
+                    if eq_bytes(src, start, b"accessor") { return .AccessorKeyword }
+                    .Identifier
+                },
+                'c' => if eq_bytes(src, start, b"continue") { .ContinueKeyword } else { .Identifier },
+                'd' => if eq_bytes(src, start, b"debugger") { .DebuggerKeyword } else { .Identifier },
+                'f' => if eq_bytes(src, start, b"function") { .FunctionKeyword } else { .Identifier },
+                'o' => if eq_bytes(src, start, b"override") { .OverrideKeyword } else { .Identifier },
+                'r' => if eq_bytes(src, start, b"readonly") { .ReadonlyKeyword } else { .Identifier },
+                _ => .Identifier,
+            }
+        },
+        9 => {
+            match c0 {
+                'i' => {
+                    if eq_bytes(src, start, b"interface") { return .InterfaceKeyword }
+                    if eq_bytes(src, start, b"intrinsic") { return .IntrinsicKeyword }
+                    .Identifier
+                },
+                'n' => if eq_bytes(src, start, b"namespace") { .NamespaceKeyword } else { .Identifier },
+                'p' => if eq_bytes(src, start, b"protected") { .ProtectedKeyword } else { .Identifier },
+                's' => if eq_bytes(src, start, b"satisfies") { .SatisfiesKeyword } else { .Identifier },
+                'u' => if eq_bytes(src, start, b"undefined") { .UndefinedKeyword } else { .Identifier },
+                _ => .Identifier,
+            }
+        },
+        10 => {
+            match c0 {
+                'i' => {
+                    if eq_bytes(src, start, b"implements") { return .ImplementsKeyword }
+                    if eq_bytes(src, start, b"instanceof") { return .InstanceOfKeyword }
+                    .Identifier
+                },
+                _ => .Identifier,
+            }
+        },
+        11 => {
+            if c0 == 'c' && eq_bytes(src, start, b"constructor") { .ConstructorKeyword } else { .Identifier }
+        },
+        _ => .Identifier,
+    }
+}
+
+/// Checks for `@ts-ignore` or `@ts-expect-error` inside a comment span.
+priv fn check_comment_directive(src: [u8], lo: u64, hi: u64) -> bool {
+    let i: u64 = lo
+    while i < hi {
+        let c: u8 = src[i]
+        if c == ' ' || c == '\t' || c == '*' || c == '/' {
+            i += 1
+        } else {
+            break
+        }
+    }
+    if i + 10 <= hi && src[i] == '@' && src[i + 1] == 't' && src[i + 2] == 's' && src[i + 3] == '-' {
+        if i + 10 <= hi && eq_bytes(src, i, b"@ts-ignore") { return true }
+        if i + 16 <= hi && eq_bytes(src, i, b"@ts-expect-error") { return true }
+    }
+    false
+}
+
+/// Skip a UTF-8 non-ASCII scalar starting at `pos`. Returns byte width (2..4, or 1 on invalid).
+@inline
+priv fn utf8_char_len(b0: u8) -> u64 {
+    if b0 < 0x80u8 { 1 }
+    else if (b0 & 0xE0u8) == 0xC0u8 { 2 }
+    else if (b0 & 0xF0u8) == 0xE0u8 { 3 }
+    else if (b0 & 0xF8u8) == 0xF0u8 { 4 }
+    else { 1 }
+}
+
+/// Check if bytes at `pos` are UTF-8 LS (U+2028: E2 80 A8) or PS (U+2029: E2 80 A9).
+@inline
+priv fn is_utf8_line_sep(src: [u8], pos: u64, len: u64) -> bool {
+    pos + 2 < len && src[pos] == 0xE2u8 && src[pos + 1] == 0x80u8
+        && (src[pos + 2] == 0xA8u8 || src[pos + 2] == 0xA9u8)
+}
+
+/// Check if bytes at `pos` are UTF-8 whitespace (NBSP C2 A0, BOM EF BB BF, Ogham/EN-SPACE etc.).
+@inline
+priv fn utf8_space_len(src: [u8], pos: u64, len: u64) -> u64 {
+    let b0: u8 = src[pos]
+    if b0 == 0xC2u8 && pos + 1 < len && src[pos + 1] == 0xA0u8 { return 2 }
+    if b0 == 0xEFu8 && pos + 2 < len && src[pos + 1] == 0xBBu8 && src[pos + 2] == 0xBFu8 { return 3 }
+    if b0 == 0xE2u8 && pos + 2 < len && src[pos + 1] == 0x80u8 {
+        let b2: u8 = src[pos + 2]
+        if (b2 >= 0x80u8 && b2 <= 0x8Au8) || b2 == 0xAFu8 { return 3 }
+    }
+    if b0 == 0xE3u8 && pos + 2 < len && src[pos + 1] == 0x80u8 && src[pos + 2] == 0x80u8 { return 3 }
+    if b0 == 0xE1u8 && pos + 2 < len && src[pos + 1] == 0x9Au8 && src[pos + 2] == 0x80u8 { return 3 }
+    if b0 == 0xE2u8 && pos + 2 < len && src[pos + 1] == 0x81u8 && src[pos + 2] == 0x9Fu8 { return 3 }
+    0
+}
+
+priv fn scan_string(mut s: Scanner, src: [u8], quote: u8) -> tsblood.kind.Kind {
+    let len: u64 = src.len()
+    s.pos += 1
+    while s.pos < len {
+        let c: u8 = src[s.pos]
+        if c == quote {
+            s.pos += 1
+            return .StringLiteral
+        }
+        if c == '\\' {
+            s.token_flags |= TOKEN_FLAG_CONTAINS_ESCAPE
+            s.pos += 1
+            if s.pos < len {
+                if src[s.pos] == '\r' && s.pos + 1 < len && src[s.pos + 1] == '\n' {
+                    s.pos += 2
+                } else {
+                    s.pos += 1
+                }
+            }
+            continue
+        }
+        if c == '\n' || c == '\r' {
+            s.token_flags |= TOKEN_FLAG_UNTERMINATED
+            s.error_count += 1
+            return .StringLiteral
+        }
+        s.pos += 1
+    }
+    s.token_flags |= TOKEN_FLAG_UNTERMINATED
+    s.error_count += 1
+    .StringLiteral
+}
+
+priv fn scan_number(mut s: Scanner, src: [u8]) -> tsblood.kind.Kind {
+    let len: u64 = src.len()
+    let start: u64 = s.pos
+    if src[s.pos] == '0' && s.pos + 1 < len {
+        let next: u8 = src[s.pos + 1]
+        if next == 'x' || next == 'X' {
+            s.token_flags |= TOKEN_FLAG_HEX_SPECIFIER
+            s.pos += 2
+            while s.pos < len {
+                let c: u8 = src[s.pos]
+                if is_hex_digit(c) { s.pos += 1 }
+                else if c == '_' { s.token_flags |= TOKEN_FLAG_NUMERIC_SEPARATOR; s.pos += 1 }
+                else { break }
+            }
+            if s.pos < len && src[s.pos] == 'n' {
+                s.pos += 1
+                return .BigIntLiteral
+            }
+            return .NumericLiteral
+        }
+        if next == 'b' || next == 'B' {
+            s.token_flags |= TOKEN_FLAG_BINARY_SPECIFIER
+            s.pos += 2
+            while s.pos < len {
+                let c: u8 = src[s.pos]
+                if c == '0' || c == '1' { s.pos += 1 }
+                else if c == '_' { s.token_flags |= TOKEN_FLAG_NUMERIC_SEPARATOR; s.pos += 1 }
+                else { break }
+            }
+            if s.pos < len && src[s.pos] == 'n' {
+                s.pos += 1
+                return .BigIntLiteral
+            }
+            return .NumericLiteral
+        }
+        if next == 'o' || next == 'O' {
+            s.token_flags |= TOKEN_FLAG_OCTAL_SPECIFIER
+            s.pos += 2
+            while s.pos < len {
+                let c: u8 = src[s.pos]
+                if c >= '0' && c <= '7' { s.pos += 1 }
+                else if c == '_' { s.token_flags |= TOKEN_FLAG_NUMERIC_SEPARATOR; s.pos += 1 }
+                else { break }
+            }
+            if s.pos < len && src[s.pos] == 'n' {
+                s.pos += 1
+                return .BigIntLiteral
+            }
+            return .NumericLiteral
+        }
+    }
+    while s.pos < len {
+        let c: u8 = src[s.pos]
+        if is_ascii_digit(c) { s.pos += 1 }
+        else if c == '_' { s.token_flags |= TOKEN_FLAG_NUMERIC_SEPARATOR; s.pos += 1 }
+        else { break }
+    }
+    let has_dot: bool = false
+    if s.pos < len && src[s.pos] == '.' {
+        has_dot = true
+        s.pos += 1
+        while s.pos < len {
+            let c: u8 = src[s.pos]
+            if is_ascii_digit(c) { s.pos += 1 }
+            else if c == '_' { s.token_flags |= TOKEN_FLAG_NUMERIC_SEPARATOR; s.pos += 1 }
+            else { break }
+        }
+    }
+    let has_exp: bool = false
+    if s.pos < len && (src[s.pos] == 'e' || src[s.pos] == 'E') {
+        has_exp = true
+        s.token_flags |= TOKEN_FLAG_SCIENTIFIC
+        s.pos += 1
+        if s.pos < len && (src[s.pos] == '+' || src[s.pos] == '-') {
+            s.pos += 1
+        }
+        while s.pos < len {
+            let c: u8 = src[s.pos]
+            if is_ascii_digit(c) { s.pos += 1 }
+            else if c == '_' { s.token_flags |= TOKEN_FLAG_NUMERIC_SEPARATOR; s.pos += 1 }
+            else { break }
+        }
+    }
+    if !has_dot && !has_exp && s.pos > start && s.pos < len && src[s.pos] == 'n' {
+        s.pos += 1
+        return .BigIntLiteral
+    }
+    .NumericLiteral
+}
+
+priv fn scan_template_from_body(mut s: Scanner, src: [u8], is_head: bool) -> tsblood.kind.Kind {
+    let len: u64 = src.len()
+    while s.pos < len {
+        let c: u8 = src[s.pos]
+        if c == '`' {
+            s.pos += 1
+            return if is_head { .NoSubstitutionTemplateLiteral } else { .TemplateTail }
+        }
+        if c == '$' && s.pos + 1 < len && src[s.pos + 1] == '{' {
+            s.pos += 2
+            return if is_head { .TemplateHead } else { .TemplateMiddle }
+        }
+        if c == '\\' {
+            s.token_flags |= TOKEN_FLAG_CONTAINS_ESCAPE
+            s.pos += 1
+            if s.pos < len {
+                if src[s.pos] == '\r' && s.pos + 1 < len && src[s.pos + 1] == '\n' {
+                    s.pos += 2
+                } else {
+                    s.pos += 1
+                }
+            }
+            continue
+        }
+        s.pos += 1
+    }
+    s.token_flags |= TOKEN_FLAG_UNTERMINATED
+    s.error_count += 1
+    if is_head { .NoSubstitutionTemplateLiteral } else { .TemplateTail }
+}
+
+priv fn scan_identifier_rest(mut s: Scanner, src: [u8]) -> bool {
+    let len: u64 = src.len()
+    let has_escape: bool = false
+    while s.pos < len {
+        let c: u8 = src[s.pos]
+        if is_ident_part_ascii(c) {
+            s.pos += 1
+        } else if c >= 0x80u8 {
+            if is_utf8_line_sep(src, s.pos, len) || utf8_space_len(src, s.pos, len) > 0 {
+                break
+            }
+            let w: u64 = utf8_char_len(c)
+            if s.pos + w <= len { s.pos += w } else { s.pos += 1 }
+        } else if c == '\\' && s.pos + 1 < len && src[s.pos + 1] == 'u' {
+            has_escape = true
+            s.token_flags |= TOKEN_FLAG_CONTAINS_ESCAPE
+            s.pos += 2
+            if s.pos < len && src[s.pos] == '{' {
+                s.pos += 1
+                while s.pos < len && src[s.pos] != '}' { s.pos += 1 }
+                if s.pos < len { s.pos += 1 }
+            } else {
+                let k: u64 = 0
+                while k < 4 && s.pos < len && is_hex_digit(src[s.pos]) {
+                    s.pos += 1
+                    k += 1
+                }
+            }
+        } else {
+            break
+        }
+    }
+    has_escape
+}
+
+/// Advance to the next token in `src`, returning its `Kind`.
+pub fn Scanner.scan(mut s: Scanner, src: [u8]) -> tsblood.kind.Kind {
+    let len: u64 = src.len()
+    s.full_start_pos = s.pos
+    s.token_flags = TOKEN_FLAG_NONE
+
+    // Handle shebang at byte 0
+    if s.pos == 0 && len >= 2 && src[0] == '#' && src[1] == '!' {
+        s.pos = 2
+        while s.pos < len && src[s.pos] != '\n' && src[s.pos] != '\r' {
+            s.pos += 1
+        }
+    }
+
+    while s.pos < len {
+        let c: u8 = src[s.pos]
+        // Fast ASCII whitespace & line break loop
+        if c == ' ' || c == '\t' || c == 0x0Bu8 || c == 0x0Cu8 {
+            s.pos += 1
+            continue
+        }
+        if c == '\n' || c == '\r' {
+            s.token_flags |= TOKEN_FLAG_PRECEDING_LINE_BREAK
+            s.pos += 1
+            continue
+        }
+        // Comments
+        if c == '/' && s.pos + 1 < len {
+            let c1: u8 = src[s.pos + 1]
+            if c1 == '/' {
+                let cstart: u64 = s.pos + 2
+                s.pos += 2
+                while s.pos < len {
+                    let ch: u8 = src[s.pos]
+                    if ch == '\n' || ch == '\r' { break }
+                    if ch == 0xE2u8 && is_utf8_line_sep(src, s.pos, len) { break }
+                    s.pos += 1
+                }
+                if check_comment_directive(src, cstart, s.pos) {
+                    s.directive_count += 1
+                }
+                continue
+            }
+            if c1 == '*' {
+                let cstart: u64 = s.pos + 2
+                s.pos += 2
+                let closed: bool = false
+                while s.pos < len {
+                    let ch: u8 = src[s.pos]
+                    if ch == '*' && s.pos + 1 < len && src[s.pos + 1] == '/' {
+                        if check_comment_directive(src, cstart, s.pos) {
+                            s.directive_count += 1
+                        }
+                        s.pos += 2
+                        closed = true
+                        break
+                    }
+                    if ch == '\n' || ch == '\r' {
+                        s.token_flags |= TOKEN_FLAG_PRECEDING_LINE_BREAK
+                    } else if ch == 0xE2u8 && is_utf8_line_sep(src, s.pos, len) {
+                        s.token_flags |= TOKEN_FLAG_PRECEDING_LINE_BREAK
+                    }
+                    s.pos += 1
+                }
+                if !closed {
+                    s.token_flags |= TOKEN_FLAG_UNTERMINATED
+                    s.error_count += 1
+                }
+                continue
+            }
+        }
+        // Non-ASCII whitespace or line separator
+        if c >= 0x80u8 {
+            if is_utf8_line_sep(src, s.pos, len) {
+                s.token_flags |= TOKEN_FLAG_PRECEDING_LINE_BREAK
+                s.pos += 3
+                continue
+            }
+            let ws: u64 = utf8_space_len(src, s.pos, len)
+            if ws > 0 {
+                s.pos += ws
+                continue
+            }
+        }
+
+        // Token starts here
+        s.token_start = s.pos
+
+        // Identifiers and keywords (hot path)
+        if is_ident_start_ascii(c) {
+            s.pos += 1
+            let has_esc: bool = scan_identifier_rest(mut s, src)
+            let k: tsblood.kind.Kind = if has_esc {
+                .Identifier
+            } else {
+                lookup_keyword(src, s.token_start, s.pos)
+            }
+            s.token = k
+            return k
+        }
+
+        // Numbers
+        if is_ascii_digit(c) {
+            let k: tsblood.kind.Kind = scan_number(mut s, src)
+            s.token = k
+            return k
+        }
+
+        // Punctuation and literals
+        match c {
+            '{' => { s.pos += 1; s.token = .OpenBrace; return .OpenBrace },
+            '}' => { s.pos += 1; s.token = .CloseBrace; return .CloseBrace },
+            '(' => { s.pos += 1; s.token = .OpenParen; return .OpenParen },
+            ')' => { s.pos += 1; s.token = .CloseParen; return .CloseParen },
+            '[' => { s.pos += 1; s.token = .OpenBracket; return .OpenBracket },
+            ']' => { s.pos += 1; s.token = .CloseBracket; return .CloseBracket },
+            ';' => { s.pos += 1; s.token = .Semicolon; return .Semicolon },
+            ',' => { s.pos += 1; s.token = .Comma; return .Comma },
+            ':' => { s.pos += 1; s.token = .Colon; return .Colon },
+            '~' => { s.pos += 1; s.token = .Tilde; return .Tilde },
+            '@' => { s.pos += 1; s.token = .At; return .At },
+            '"' => {
+                let k: tsblood.kind.Kind = scan_string(mut s, src, '"')
+                s.token = k
+                return k
+            },
+            '\'' => {
+                let k: tsblood.kind.Kind = scan_string(mut s, src, '\'')
+                s.token = k
+                return k
+            },
+            '`' => {
+                s.pos += 1
+                let k: tsblood.kind.Kind = scan_template_from_body(mut s, src, true)
+                s.token = k
+                return k
+            },
+            '.' => {
+                if s.pos + 1 < len && is_ascii_digit(src[s.pos + 1]) {
+                    let k: tsblood.kind.Kind = scan_number(mut s, src)
+                    s.token = k
+                    return k
+                }
+                if s.pos + 2 < len && src[s.pos + 1] == '.' && src[s.pos + 2] == '.' {
+                    s.pos += 3
+                    s.token = .DotDotDot
+                    return .DotDotDot
+                }
+                s.pos += 1
+                s.token = .Dot
+                return .Dot
+            },
+            '?' => {
+                if s.pos + 1 < len {
+                    let c1: u8 = src[s.pos + 1]
+                    if c1 == '.' {
+                        // `?.0` is `?` followed by `.0`
+                        if !(s.pos + 2 < len && is_ascii_digit(src[s.pos + 2])) {
+                            s.pos += 2
+                            s.token = .QuestionDot
+                            return .QuestionDot
+                        }
+                    } else if c1 == '?' {
+                        if s.pos + 2 < len && src[s.pos + 2] == '=' {
+                            s.pos += 3
+                            s.token = .QuestionQuestionEquals
+                            return .QuestionQuestionEquals
+                        }
+                        s.pos += 2
+                        s.token = .QuestionQuestion
+                        return .QuestionQuestion
+                    }
+                }
+                s.pos += 1
+                s.token = .Question
+                return .Question
+            },
+            '=' => {
+                if s.pos + 1 < len {
+                    let c1: u8 = src[s.pos + 1]
+                    if c1 == '=' {
+                        if s.pos + 2 < len && src[s.pos + 2] == '=' {
+                            s.pos += 3
+                            s.token = .EqualsEqualsEquals
+                            return .EqualsEqualsEquals
+                        }
+                        s.pos += 2
+                        s.token = .EqualsEquals
+                        return .EqualsEquals
+                    }
+                    if c1 == '>' {
+                        s.pos += 2
+                        s.token = .EqualsGreaterThan
+                        return .EqualsGreaterThan
+                    }
+                }
+                s.pos += 1
+                s.token = .Equals
+                return .Equals
+            },
+            '!' => {
+                if s.pos + 1 < len && src[s.pos + 1] == '=' {
+                    if s.pos + 2 < len && src[s.pos + 2] == '=' {
+                        s.pos += 3
+                        s.token = .ExclamationEqualsEquals
+                        return .ExclamationEqualsEquals
+                    }
+                    s.pos += 2
+                    s.token = .ExclamationEquals
+                    return .ExclamationEquals
+                }
+                s.pos += 1
+                s.token = .Exclamation
+                return .Exclamation
+            },
+            '<' => {
+                if s.pos + 1 < len {
+                    let c1: u8 = src[s.pos + 1]
+                    if c1 == '<' {
+                        if s.pos + 2 < len && src[s.pos + 2] == '=' {
+                            s.pos += 3
+                            s.token = .LessThanLessThanEquals
+                            return .LessThanLessThanEquals
+                        }
+                        s.pos += 2
+                        s.token = .LessThanLessThan
+                        return .LessThanLessThan
+                    }
+                    if c1 == '=' {
+                        s.pos += 2
+                        s.token = .LessThanEquals
+                        return .LessThanEquals
+                    }
+                }
+                s.pos += 1
+                s.token = .LessThan
+                return .LessThan
+            },
+            '>' => {
+                // Return single `>` so nested generic types `A<B<C>>` work; parser calls `re_scan_greater_token` in expression context.
+                s.pos += 1
+                s.token = .GreaterThan
+                return .GreaterThan
+            },
+            '+' => {
+                if s.pos + 1 < len {
+                    let c1: u8 = src[s.pos + 1]
+                    if c1 == '+' { s.pos += 2; s.token = .PlusPlus; return .PlusPlus }
+                    if c1 == '=' { s.pos += 2; s.token = .PlusEquals; return .PlusEquals }
+                }
+                s.pos += 1
+                s.token = .Plus
+                return .Plus
+            },
+            '-' => {
+                if s.pos + 1 < len {
+                    let c1: u8 = src[s.pos + 1]
+                    if c1 == '-' { s.pos += 2; s.token = .MinusMinus; return .MinusMinus }
+                    if c1 == '=' { s.pos += 2; s.token = .MinusEquals; return .MinusEquals }
+                }
+                s.pos += 1
+                s.token = .Minus
+                return .Minus
+            },
+            '*' => {
+                if s.pos + 1 < len {
+                    let c1: u8 = src[s.pos + 1]
+                    if c1 == '*' {
+                        if s.pos + 2 < len && src[s.pos + 2] == '=' {
+                            s.pos += 3
+                            s.token = .AsteriskAsteriskEquals
+                            return .AsteriskAsteriskEquals
+                        }
+                        s.pos += 2
+                        s.token = .AsteriskAsterisk
+                        return .AsteriskAsterisk
+                    }
+                    if c1 == '=' {
+                        s.pos += 2
+                        s.token = .AsteriskEquals
+                        return .AsteriskEquals
+                    }
+                }
+                s.pos += 1
+                s.token = .Asterisk
+                return .Asterisk
+            },
+            '/' => {
+                if s.pos + 1 < len && src[s.pos + 1] == '=' {
+                    s.pos += 2
+                    s.token = .SlashEquals
+                    return .SlashEquals
+                }
+                s.pos += 1
+                s.token = .Slash
+                return .Slash
+            },
+            '%' => {
+                if s.pos + 1 < len && src[s.pos + 1] == '=' {
+                    s.pos += 2
+                    s.token = .PercentEquals
+                    return .PercentEquals
+                }
+                s.pos += 1
+                s.token = .Percent
+                return .Percent
+            },
+            '&' => {
+                if s.pos + 1 < len {
+                    let c1: u8 = src[s.pos + 1]
+                    if c1 == '&' {
+                        if s.pos + 2 < len && src[s.pos + 2] == '=' {
+                            s.pos += 3
+                            s.token = .AmpersandAmpersandEquals
+                            return .AmpersandAmpersandEquals
+                        }
+                        s.pos += 2
+                        s.token = .AmpersandAmpersand
+                        return .AmpersandAmpersand
+                    }
+                    if c1 == '=' {
+                        s.pos += 2
+                        s.token = .AmpersandEquals
+                        return .AmpersandEquals
+                    }
+                }
+                s.pos += 1
+                s.token = .Ampersand
+                return .Ampersand
+            },
+            '|' => {
+                if s.pos + 1 < len {
+                    let c1: u8 = src[s.pos + 1]
+                    if c1 == '|' {
+                        if s.pos + 2 < len && src[s.pos + 2] == '=' {
+                            s.pos += 3
+                            s.token = .BarBarEquals
+                            return .BarBarEquals
+                        }
+                        s.pos += 2
+                        s.token = .BarBar
+                        return .BarBar
+                    }
+                    if c1 == '=' {
+                        s.pos += 2
+                        s.token = .BarEquals
+                        return .BarEquals
+                    }
+                }
+                s.pos += 1
+                s.token = .Bar
+                return .Bar
+            },
+            '^' => {
+                if s.pos + 1 < len && src[s.pos + 1] == '=' {
+                    s.pos += 2
+                    s.token = .CaretEquals
+                    return .CaretEquals
+                }
+                s.pos += 1
+                s.token = .Caret
+                return .Caret
+            },
+            '#' => {
+                s.pos += 1
+                if s.pos < len && (is_ident_start_ascii(src[s.pos]) || src[s.pos] >= 0x80u8 || src[s.pos] == '\\') {
+                    let _ = scan_identifier_rest(mut s, src)
+                    s.token = .PrivateIdentifier
+                    return .PrivateIdentifier
+                }
+                s.token = .Hash
+                return .Hash
+            },
+            '\\' => {
+                if s.pos + 1 < len && src[s.pos + 1] == 'u' {
+                    let _ = scan_identifier_rest(mut s, src)
+                    s.token = .Identifier
+                    return .Identifier
+                }
+                s.pos += 1
+                s.error_count += 1
+                s.token = .Unknown
+                return .Unknown
+            },
+            _ => {
+                if c >= 0x80u8 {
+                    let _ = scan_identifier_rest(mut s, src)
+                    s.token = .Identifier
+                    return .Identifier
+                }
+                s.pos += 1
+                s.error_count += 1
+                s.token = .Unknown
+                return .Unknown
+            },
+        }
+    }
+
+    s.token_start = s.pos
+    s.token = .EndOfFile
+    .EndOfFile
+}
+
+/// Re-scan `>` as `>=`, `>>`, `>>=`, `>>>`, `>>>=` in expression context (matches `tsrs_scanner`).
+pub fn Scanner.re_scan_greater_token(mut s: Scanner, src: [u8]) -> tsblood.kind.Kind {
+    if !(s.token is .GreaterThan) { return s.token }
+    let len: u64 = src.len()
+    let p: u64 = s.token_start
+    if p + 1 < len {
+        let c1: u8 = src[p + 1]
+        if c1 == '>' {
+            if p + 2 < len {
+                let c2: u8 = src[p + 2]
+                if c2 == '>' {
+                    if p + 3 < len && src[p + 3] == '=' {
+                        s.pos = p + 4
+                        s.token = .GreaterThanGreaterThanGreaterThanEquals
+                        return s.token
+                    }
+                    s.pos = p + 3
+                    s.token = .GreaterThanGreaterThanGreaterThan
+                    return s.token
+                }
+                if c2 == '=' {
+                    s.pos = p + 3
+                    s.token = .GreaterThanGreaterThanEquals
+                    return s.token
+                }
+            }
+            s.pos = p + 2
+            s.token = .GreaterThanGreaterThan
+            return s.token
+        }
+        if c1 == '=' {
+            s.pos = p + 2
+            s.token = .GreaterThanEquals
+            return s.token
+        }
+    }
+    .GreaterThan
+}
+
+/// Re-scan `<<` or `<=` or `<<=` back down to `<` in generic type argument context.
+pub fn Scanner.re_scan_less_than_token(mut s: Scanner, src: [u8]) -> tsblood.kind.Kind {
+    let _ = src
+    if s.token is .LessThanLessThan || s.token is .LessThanEquals || s.token is .LessThanLessThanEquals {
+        s.pos = s.token_start + 1
+        s.token = .LessThan
+    }
+    s.token
+}
+
+/// Re-scan `/` or `/=` as a regular expression literal `/pattern/flags`.
+pub fn Scanner.re_scan_slash_token(mut s: Scanner, src: [u8]) -> tsblood.kind.Kind {
+    if !(s.token is .Slash || s.token is .SlashEquals) { return s.token }
+    let len: u64 = src.len()
+    let p: u64 = s.token_start + 1
+    let in_class: bool = false
+    let terminated: bool = false
+    while p < len {
+        let c: u8 = src[p]
+        if c == '\n' || c == '\r' {
+            break
+        }
+        if c == '\\' {
+            p += 1
+            if p < len && src[p] != '\n' && src[p] != '\r' {
+                p += 1
+            }
+            continue
+        }
+        if c == '[' {
+            in_class = true
+            p += 1
+            continue
+        }
+        if c == ']' {
+            in_class = false
+            p += 1
+            continue
+        }
+        if c == '/' && !in_class {
+            p += 1
+            terminated = true
+            break
+        }
+        p += 1
+    }
+    if !terminated {
+        s.token_flags |= TOKEN_FLAG_UNTERMINATED
+        s.error_count += 1
+    } else {
+        while p < len && is_ident_part_ascii(src[p]) {
+            p += 1
+        }
+    }
+    s.pos = p
+    s.token = .RegularExpressionLiteral
+    .RegularExpressionLiteral
+}
+
+/// Re-scan `}` at the end of a template `${ ... }` expression into `TemplateMiddle` or `TemplateTail`.
+pub fn Scanner.re_scan_template_token(mut s: Scanner, src: [u8]) -> tsblood.kind.Kind {
+    s.pos = s.token_start + 1
+    let k: tsblood.kind.Kind = scan_template_from_body(mut s, src, false)
+    s.token = k
+    k
+}
+
+/// Scan an entire buffer and return `(token_count, checksum)` for scanner-only benchmarking & parity.
+@overflow(wrap)
+pub fn scan_all_stats(src: [u8]) -> (u64, u64) {
+    let s: Scanner = Scanner.new()
+    let count: u64 = 0
+    let h: u64 = 0xcbf29ce484222325u64
+    let p: u64 = 0x100000001b3u64
+    loop {
+        let k: tsblood.kind.Kind = s.scan(src)
+        if k is .EndOfFile { break }
+        count += 1
+        let v: u64 = k.to_u16().to_u64() | (s.token_start << 16)
+        h = (h ^ v) * p
+    }
+    (count, h)
+}

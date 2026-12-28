@@ -1,0 +1,230 @@
+namespace tsblood.parser
+
+pub const PARSE_FLAG_NONE: u16 = 0
+pub const PARSE_FLAG_ALLOW_IN: u16 = 1 << 0
+pub const PARSE_FLAG_NO_IN: u16 = 1 << 1
+
+@derive(Copy, Eq)
+pub struct ParserSnapshot {
+    pub scanner: tsblood.scanner.ScannerState
+    pub token: tsblood.kind.Kind
+    pub node_len: u64
+    pub child_len: u64
+    pub stack_len: u64
+    pub diag_len: u64
+    pub token_count: u32
+    pub ident_count: u32
+}
+
+pub struct Parser {
+    pub scanner: tsblood.scanner.Scanner
+    pub token: tsblood.kind.Kind
+    pub arena: tsblood.ast.AstArena
+    pub node_stack: Vec<u32>
+    pub depth: u32
+}
+
+pub fn Parser.new(src_len: u64) -> Parser {
+    Parser {
+        scanner: tsblood.scanner.Scanner.new(),
+        token: tsblood.kind.Kind.Unknown,
+        arena: tsblood.ast.AstArena.with_source_len(src_len),
+        node_stack: Vec.with_capacity(64),
+        depth: 0,
+    }
+}
+
+@inline
+pub fn Parser.next_token(mut p: Parser, src: [u8]) -> tsblood.kind.Kind {
+    let k: tsblood.kind.Kind = p.scanner.scan(src)
+    p.token = k
+    if !(k is .EndOfFile) {
+        p.arena.token_count += 1
+        if k is .Identifier {
+            p.arena.identifier_count += 1
+        }
+    }
+    k
+}
+
+@inline
+pub fn Parser.token_pos(p: Parser) -> u32 { p.scanner.token_start.to_u32() }
+
+@inline
+pub fn Parser.token_end(p: Parser) -> u32 { p.scanner.pos.to_u32() }
+
+@inline
+pub fn Parser.has_line_break(p: Parser) -> bool { p.scanner.has_preceding_line_break() }
+
+@inline
+pub fn Parser.mark(p: Parser) -> ParserSnapshot {
+    ParserSnapshot {
+        scanner: p.scanner.mark(),
+        token: p.token,
+        node_len: p.arena.nodes.len(),
+        child_len: p.arena.children.len(),
+        stack_len: p.node_stack.len(),
+        diag_len: p.arena.diagnostics.len(),
+        token_count: p.arena.token_count,
+        ident_count: p.arena.identifier_count,
+    }
+}
+
+@inline
+pub fn Parser.rewind(mut p: Parser, snap: ParserSnapshot) {
+    p.scanner.rewind(snap.scanner)
+    p.token = snap.token
+    p.arena.nodes.truncate(snap.node_len)
+    p.arena.children.truncate(snap.child_len)
+    p.node_stack.truncate(snap.stack_len)
+    p.arena.diagnostics.truncate(snap.diag_len)
+    p.arena.token_count = snap.token_count
+    p.arena.identifier_count = snap.ident_count
+}
+
+@inline
+pub fn Parser.peek_next_kind(mut p: Parser, src: [u8]) -> tsblood.kind.Kind {
+    let st: tsblood.scanner.ScannerState = p.scanner.mark()
+    let k: tsblood.kind.Kind = p.scanner.scan(src)
+    p.scanner.rewind(st)
+    k
+}
+
+@inline
+pub fn Parser.peek_next_has_line_break(mut p: Parser, src: [u8]) -> bool {
+    let st: tsblood.scanner.ScannerState = p.scanner.mark()
+    let _ = p.scanner.scan(src)
+    let lb: bool = p.scanner.has_preceding_line_break()
+    p.scanner.rewind(st)
+    lb
+}
+
+@inline
+pub fn Parser.eat(mut p: Parser, src: [u8], expected: tsblood.kind.Kind) -> bool {
+    if p.token == expected {
+        let _ = p.next_token(src)
+        true
+    } else {
+        false
+    }
+}
+
+@inline
+pub fn Parser.expect(mut p: Parser, src: [u8], expected: tsblood.kind.Kind) -> bool {
+    if p.token == expected {
+        let _ = p.next_token(src)
+        true
+    } else {
+        p.arena.add_diag(expected.to_u16(), p.token_pos(), p.token_end() - p.token_pos())
+        false
+    }
+}
+
+@inline
+pub fn Parser.parse_semicolon(mut p: Parser, src: [u8]) {
+    if p.token is .Semicolon {
+        let _ = p.next_token(src)
+        return
+    }
+    if p.token is .CloseBrace || p.token is .EndOfFile || p.has_line_break() {
+        return
+    }
+    p.arena.add_diag(18, p.token_pos(), p.token_end() - p.token_pos())
+}
+
+@inline
+pub fn Parser.can_parse_semicolon(p: Parser) -> bool {
+    p.token is .Semicolon || p.token is .CloseBrace || p.token is .EndOfFile || p.has_line_break()
+}
+
+pub fn is_identifier_name(k: tsblood.kind.Kind) -> bool {
+    k.is_identifier_or_keyword() || k is .PrivateIdentifier
+}
+
+pub fn is_binding_identifier(k: tsblood.kind.Kind) -> bool {
+    k is .Identifier || k.is_contextual_keyword()
+}
+
+pub fn parse_identifier_node(mut p: Parser, src: [u8]) -> tsblood.ast.NodeId {
+    let pos: u32 = p.token_pos()
+    let end: u32 = p.token_end()
+    if is_identifier_name(p.token) {
+        let k: tsblood.kind.Kind = if p.token is .PrivateIdentifier { .PrivateIdentifier } else { .Identifier }
+        let _ = p.next_token(src)
+        return p.arena.alloc(k, 0, pos, end, pos, end - pos, tsblood.ast.NONE_NODE, tsblood.ast.NONE_NODE)
+    }
+    p.arena.add_diag(71, pos, end - pos)
+    p.arena.alloc(.Identifier, 0, pos, pos, pos, 0, tsblood.ast.NONE_NODE, tsblood.ast.NONE_NODE)
+}
+
+pub fn parse_property_name(mut p: Parser, src: [u8]) -> tsblood.ast.NodeId {
+    let pos: u32 = p.token_pos()
+    match p.token {
+        .StringLiteral => {
+            let end: u32 = p.token_end()
+            let _ = p.next_token(src)
+            p.arena.alloc(.StringLiteral, 0, pos, end, pos, end - pos, tsblood.ast.NONE_NODE, tsblood.ast.NONE_NODE)
+        },
+        .NumericLiteral => {
+            let end: u32 = p.token_end()
+            let _ = p.next_token(src)
+            p.arena.alloc(.NumericLiteral, 0, pos, end, pos, end - pos, tsblood.ast.NONE_NODE, tsblood.ast.NONE_NODE)
+        },
+        .BigIntLiteral => {
+            let end: u32 = p.token_end()
+            let _ = p.next_token(src)
+            p.arena.alloc(.BigIntLiteral, 0, pos, end, pos, end - pos, tsblood.ast.NONE_NODE, tsblood.ast.NONE_NODE)
+        },
+        .OpenBracket => {
+            let _ = p.next_token(src)
+            let expr: tsblood.ast.NodeId = parse_expression(mut p, src)
+            let end: u32 = p.token_end()
+            let _ = p.expect(src, .CloseBracket)
+            p.arena.alloc(.ComputedPropertyName, 0, pos, end, expr.raw, tsblood.ast.NONE_NODE, tsblood.ast.NONE_NODE, tsblood.ast.NONE_NODE)
+        },
+        _ => parse_identifier_node(mut p, src),
+    }
+}
+
+pub fn parse_decorators(mut p: Parser, src: [u8]) -> tsblood.ast.ListSpan {
+    if !(p.token is .At) { return tsblood.ast.ListSpan.empty() }
+    let mark: u64 = p.node_stack.len()
+    while p.token is .At {
+        let pos: u32 = p.token_pos()
+        let _ = p.next_token(src)
+        let expr: tsblood.ast.NodeId = parse_left_hand_side_expression(mut p, src)
+        let end: u32 = p.token_end()
+        let dec: tsblood.ast.NodeId = p.arena.alloc(.Decorator, 0, pos, end, expr.raw, tsblood.ast.NONE_NODE, tsblood.ast.NONE_NODE, tsblood.ast.NONE_NODE)
+        p.node_stack.push(dec.raw)
+    }
+    p.arena.push_list_from(mut p.node_stack, mark)
+}
+
+/// Parse a TypeScript source file into a flat `AstArena`.
+pub fn parse_source_file(src: [u8]) -> tsblood.ast.AstArena {
+    let p: Parser = Parser.new(src.len())
+    let _ = p.next_token(src)
+    let mark: u64 = p.node_stack.len()
+    while !(p.token is .EndOfFile) {
+        let before_pos: u64 = p.scanner.pos
+        let stmt: tsblood.ast.NodeId = parse_statement(mut p, src)
+        p.node_stack.push(stmt.raw)
+        if p.scanner.pos == before_pos && !(p.token is .EndOfFile) {
+            p.arena.add_diag(999, p.token_pos(), p.token_end() - p.token_pos())
+            let _ = p.next_token(src)
+        }
+    }
+    let stmts: tsblood.ast.ListSpan = p.arena.push_list_from(mut p.node_stack, mark)
+    let sf: tsblood.ast.NodeId = p.arena.alloc(
+        .SourceFile,
+        0,
+        0,
+        src.len().to_u32(),
+        stmts.start,
+        stmts.len,
+        tsblood.ast.NONE_NODE,
+        tsblood.ast.NONE_NODE,
+    )
+    p.arena.root = sf
+    p.arena
+}

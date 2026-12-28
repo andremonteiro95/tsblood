@@ -1,0 +1,22 @@
+[workspace]
+
+[package]
+name = "tsrs_wasm_bench"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+tsrs_ast = { path = "../../.refs/tsrs/crates/tsrs_ast" }
+tsrs_core = { path = "../../.refs/tsrs/crates/tsrs_core" }
+tsrs_parser = { path = "../../.refs/tsrs/crates/tsrs_parser" }
+tsrs_scanner = { path = "../../.refs/tsrs/crates/tsrs_scanner" }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

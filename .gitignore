@@ -1,0 +1,9 @@
+.refs/
+target/
+.blood/
+bench/results/*
+!bench/results/benchmark_summary.json
+*.wasm
+*.o
+*.bin
+.DS_Store

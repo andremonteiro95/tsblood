@@ -1,0 +1,669 @@
+namespace tsblood.parser
+
+/// Parse a TypeScript type (full precedence: conditional, function/ctor, union, intersection, primary, postfix).
+pub fn parse_type(mut p: Parser, src: [u8]) -> tsblood.ast.NodeId {
+    if p.depth > 256 {
+        let pos: u32 = p.token_pos()
+        p.arena.add_diag(998, pos, 0)
+        return p.arena.alloc(.Unknown, 0, pos, pos, tsblood.ast.NONE_NODE, tsblood.ast.NONE_NODE, tsblood.ast.NONE_NODE, tsblood.ast.NONE_NODE)
+    }
+    p.depth += 1
+    let res: tsblood.ast.NodeId = parse_type_inner(mut p, src, true)
+    p.depth -= 1
+    res
+}
+
+pub fn parse_non_conditional_type(mut p: Parser, src: [u8]) -> tsblood.ast.NodeId {
+    p.depth += 1
+    let res: tsblood.ast.NodeId = parse_type_inner(mut p, src, false)
+    p.depth -= 1
+    res
+}
+
+priv fn parse_type_inner(mut p: Parser, src: [u8], allow_conditional: bool) -> tsblood.ast.NodeId {
+    // Constructor type: `abstract? new <T>(...) => R`
+    if p.token is .AbstractKeyword && p.peek_next_kind(src) is .NewKeyword {
+        return parse_constructor_type(mut p, src)
+    }
+    if p.token is .NewKeyword {
+        return parse_constructor_type(mut p, src)
+    }
+    // Generic function type: `<T>(...) => R`
+    if p.token is .LessThan {
+        return parse_function_type(mut p, src)
+    }
+    // Check for function type starting with `(`: speculate `(...) =>`
+    if p.token is .OpenParen && is_start_of_function_type(mut p, src) {
+        return parse_function_type(mut p, src)
+    }
+
+    let check_ty: tsblood.ast.NodeId = parse_union_type(mut p, src)
+    if allow_conditional && p.token is .ExtendsKeyword && !p.has_line_break() {
+        let pos: u32 = p.arena.nodes[check_ty.raw.to_u64()].pos
+        let _ = p.next_token(src)
+        let ext_ty: tsblood.ast.NodeId = parse_non_conditional_type(mut p, src)
+        let _ = p.expect(src, .Question)
+        let true_ty: tsblood.ast.NodeId = parse_type(mut p, src)
+        let _ = p.expect(src, .Colon)
+        let false_ty: tsblood.ast.NodeId = parse_type(mut p, src)
+        let end: u32 = p.token_end()
+        return p.arena.alloc(.ConditionalType, 0, pos, end, check_ty.raw, ext_ty.raw, true_ty.raw, false_ty.raw)
+    }
+    check_ty
+}
+
+priv fn is_start_of_function_type(mut p: Parser, src: [u8]) -> bool {
+    let snap: ParserSnapshot = p.mark()
+    let _ = p.next_token(src)
+    if p.token is .CloseParen {
+        let _ = p.next_token(src)
+        let ok: bool = p.token is .EqualsGreaterThan
+        p.rewind(snap)
+        return ok
+    }
+    // Scan balanced parens to check for `=>` right after matching `)`
+    let depth: u32 = 1
+    while depth > 0 && !(p.token is .EndOfFile) {
+        if p.token is .OpenParen { depth += 1 }
+        else if p.token is .CloseParen { depth -= 1 }
+        let _ = p.next_token(src)
+    }
+    let ok: bool = p.token is .EqualsGreaterThan
+    p.rewind(snap)
+    ok
+}
+
+priv fn parse_function_type(mut p: Parser, src: [u8]) -> tsblood.ast.NodeId {
+    let pos: u32 = p.token_pos()
+    let tparams: tsblood.ast.ListSpan = parse_type_parameters(mut p, src)
+    let params: tsblood.ast.ListSpan = parse_parameter_list(mut p, src)
+    let _ = p.expect(src, .EqualsGreaterThan)
+    let ret: tsblood.ast.NodeId = parse_return_type(mut p, src)
+    let end: u32 = p.token_end()
+    p.arena.alloc(.FunctionType, 0, pos, end, tparams.start, params.start, params.len, ret.raw)
+}
+
+priv fn parse_constructor_type(mut p: Parser, src: [u8]) -> tsblood.ast.NodeId {
+    let pos: u32 = p.token_pos()
+    let flags: u16 = 0
+    if p.eat(src, .AbstractKeyword) { flags |= tsblood.ast.FLAG_ABSTRACT }
+    let _ = p.expect(src, .NewKeyword)
+    let tparams: tsblood.ast.ListSpan = parse_type_parameters(mut p, src)
+    let params: tsblood.ast.ListSpan = parse_parameter_list(mut p, src)
+    let _ = p.expect(src, .EqualsGreaterThan)
+    let ret: tsblood.ast.NodeId = parse_type(mut p, src)
+    let end: u32 = p.token_end()
+    p.arena.alloc(.ConstructorType, flags, pos, end, tparams.start, params.start, params.len, ret.raw)
+}
+
+/// Parse return type annotation (handles `x is T`, `asserts x`, `asserts x is T`, `this is T`).
+pub fn parse_return_type(mut p: Parser, src: [u8]) -> tsblood.ast.NodeId {
+    let pos: u32 = p.token_pos()
+    if p.token is .AssertsKeyword && !p.peek_next_has_line_break(src) {
+        let nxt: tsblood.kind.Kind = p.peek_next_kind(src)
+        if nxt is .ThisKeyword || is_binding_identifier(nxt) {
+            let _ = p.next_token(src)
+            let param: tsblood.ast.NodeId = parse_identifier_node(mut p, src)
+            let ty: tsblood.ast.NodeId = if p.token is .IsKeyword && !p.has_line_break() {
+                let _ = p.next_token(src)
+                parse_type(mut p, src)
+            } else {
+                tsblood.ast.NodeId.none()
+            }
+            let end: u32 = p.token_end()
+            return p.arena.alloc(.TypePredicate, 1, pos, end, param.raw, ty.raw, tsblood.ast.NONE_NODE, tsblood.ast.NONE_NODE)
+        }
+    }
+    if (p.token is .ThisKeyword || is_binding_identifier(p.token)) && p.peek_next_kind(src) is .IsKeyword && !p.peek_next_has_line_break(src) {
+        let param: tsblood.ast.NodeId = parse_identifier_node(mut p, src)
+        let _ = p.next_token(src)
+        let ty: tsblood.ast.NodeId = parse_type(mut p, src)
+        let end: u32 = p.token_end()
+        return p.arena.alloc(.TypePredicate, 0, pos, end, param.raw, ty.raw, tsblood.ast.NONE_NODE, tsblood.ast.NONE_NODE)
+    }
+    parse_type(mut p, src)
+}
+
+priv fn parse_union_type(mut p: Parser, src: [u8]) -> tsblood.ast.NodeId {
+    let pos: u32 = p.token_pos()
+    let has_leading: bool = p.eat(src, .Bar)
+    let first: tsblood.ast.NodeId = parse_intersection_type(mut p, src)
+    if !has_leading && !(p.token is .Bar) {
+        return first
+    }
+    let mark: u64 = p.node_stack.len()
+    p.node_stack.push(first.raw)
+    while p.eat(src, .Bar) {
+        let t: tsblood.ast.NodeId = parse_intersection_type(mut p, src)
+        p.node_stack.push(t.raw)
+    }
+    let span: tsblood.ast.ListSpan = p.arena.push_list_from(mut p.node_stack, mark)
+    let end: u32 = p.token_end()
+    p.arena.alloc(.UnionType, 0, pos, end, span.start, span.len, tsblood.ast.NONE_NODE, tsblood.ast.NONE_NODE)
+}
+
+priv fn parse_intersection_type(mut p: Parser, src: [u8]) -> tsblood.ast.NodeId {
+    let pos: u32 = p.token_pos()
+    let has_leading: bool = p.eat(src, .Ampersand)
+    let first: tsblood.ast.NodeId = parse_type_operator(mut p, src)
+    if !has_leading && !(p.token is .Ampersand) {
+        return first
+    }
+    let mark: u64 = p.node_stack.len()
+    p.node_stack.push(first.raw)
+    while p.eat(src, .Ampersand) {
+        let t: tsblood.ast.NodeId = parse_type_operator(mut p, src)
+        p.node_stack.push(t.raw)
+    }
+    let span: tsblood.ast.ListSpan = p.arena.push_list_from(mut p.node_stack, mark)
+    let end: u32 = p.token_end()
+    p.arena.alloc(.IntersectionType, 0, pos, end, span.start, span.len, tsblood.ast.NONE_NODE, tsblood.ast.NONE_NODE)
+}
+
+priv fn parse_type_operator(mut p: Parser, src: [u8]) -> tsblood.ast.NodeId {
+    let pos: u32 = p.token_pos()
+    match p.token {
+        .KeyOfKeyword | .UniqueKeyword | .ReadonlyKeyword => {
+            let op: u32 = p.token.to_u16().to_u32()
+            let _ = p.next_token(src)
+            let inner: tsblood.ast.NodeId = parse_type_operator(mut p, src)
+            let end: u32 = p.token_end()
+            p.arena.alloc(.TypeOperator, 0, pos, end, op, inner.raw, tsblood.ast.NONE_NODE, tsblood.ast.NONE_NODE)
+        },
+        .InferKeyword => {
+            let _ = p.next_token(src)
+            let name: tsblood.ast.NodeId = parse_identifier_node(mut p, src)
+            let constraint: tsblood.ast.NodeId = if p.eat(src, .ExtendsKeyword) {
+                parse_non_conditional_type(mut p, src)
+            } else {
+                tsblood.ast.NodeId.none()
+            }
+            let end: u32 = p.token_end()
+            p.arena.alloc(.InferType, 0, pos, end, name.raw, constraint.raw, tsblood.ast.NONE_NODE, tsblood.ast.NONE_NODE)
+        },
+        _ => parse_postfix_type(mut p, src),
+    }
+}
+
+priv fn parse_postfix_type(mut p: Parser, src: [u8]) -> tsblood.ast.NodeId {
+    let ty: tsblood.ast.NodeId = parse_primary_type(mut p, src)
+    loop {
+        if p.token is .OpenBracket && !p.has_line_break() {
+            let pos: u32 = p.arena.nodes[ty.raw.to_u64()].pos
+            let _ = p.next_token(src)
+            if p.eat(src, .CloseBracket) {
+                let end: u32 = p.token_end()
+                ty = p.arena.alloc(.ArrayType, 0, pos, end, ty.raw, tsblood.ast.NONE_NODE, tsblood.ast.NONE_NODE, tsblood.ast.NONE_NODE)
+            } else {
+                let idx_ty: tsblood.ast.NodeId = parse_type(mut p, src)
+                let end: u32 = p.token_end()
+                let _ = p.expect(src, .CloseBracket)
+                ty = p.arena.alloc(.IndexedAccessType, 0, pos, end, ty.raw, idx_ty.raw, tsblood.ast.NONE_NODE, tsblood.ast.NONE_NODE)
+            }
+            continue
+        }
+        break
+    }
+    ty
+}
+
+priv fn parse_primary_type(mut p: Parser, src: [u8]) -> tsblood.ast.NodeId {
+    let pos: u32 = p.token_pos()
+    match p.token {
+        .AnyKeyword | .UnknownKeyword | .NumberKeyword | .BigIntKeyword | .ObjectKeyword
+        | .BooleanKeyword | .StringKeyword | .SymbolKeyword | .VoidKeyword
+        | .UndefinedKeyword | .NeverKeyword | .IntrinsicKeyword => {
+            let k: tsblood.kind.Kind = p.token
+            let end: u32 = p.token_end()
+            let _ = p.next_token(src)
+            p.arena.alloc(k, 0, pos, end, tsblood.ast.NONE_NODE, tsblood.ast.NONE_NODE, tsblood.ast.NONE_NODE, tsblood.ast.NONE_NODE)
+        },
+        .ThisKeyword => {
+            let end: u32 = p.token_end()
+            let _ = p.next_token(src)
+            p.arena.alloc(.ThisType, 0, pos, end, tsblood.ast.NONE_NODE, tsblood.ast.NONE_NODE, tsblood.ast.NONE_NODE, tsblood.ast.NONE_NODE)
+        },
+        .NullKeyword | .TrueKeyword | .FalseKeyword | .StringLiteral
+        | .NumericLiteral | .BigIntLiteral | .NoSubstitutionTemplateLiteral => {
+            let k: tsblood.kind.Kind = p.token
+            let end: u32 = p.token_end()
+            let _ = p.next_token(src)
+            p.arena.alloc(.LiteralType, 0, pos, end, k.to_u16().to_u32(), pos, end - pos, tsblood.ast.NONE_NODE)
+        },
+        .Minus | .Plus => {
+            let op: u32 = p.token.to_u16().to_u32()
+            let _ = p.next_token(src)
+            let end: u32 = p.token_end()
+            let _ = p.next_token(src)
+            p.arena.alloc(.LiteralType, 1, pos, end, op, pos, end - pos, tsblood.ast.NONE_NODE)
+        },
+        .TemplateHead => parse_template_literal_type(mut p, src),
+        .TypeOfKeyword => parse_type_query(mut p, src),
+        .ImportKeyword => parse_import_type(mut p, src),
+        .OpenParen => {
+            let _ = p.next_token(src)
+            let inner: tsblood.ast.NodeId = parse_type(mut p, src)
+            let end: u32 = p.token_end()
+            let _ = p.expect(src, .CloseParen)
+            p.arena.alloc(.ParenthesizedType, 0, pos, end, inner.raw, tsblood.ast.NONE_NODE, tsblood.ast.NONE_NODE, tsblood.ast.NONE_NODE)
+        },
+        .OpenBracket => parse_tuple_type(mut p, src),
+        .OpenBrace => parse_type_literal_or_mapped(mut p, src),
+        _ => parse_type_reference(mut p, src),
+    }
+}
+
+priv fn parse_template_literal_type(mut p: Parser, src: [u8]) -> tsblood.ast.NodeId {
+    let pos: u32 = p.token_pos()
+    let head_end: u32 = p.token_end()
+    let head: tsblood.ast.NodeId = p.arena.alloc(.TemplateHead, 0, pos, head_end, pos, head_end - pos, tsblood.ast.NONE_NODE, tsblood.ast.NONE_NODE)
+    let _ = p.next_token(src)
+    let mark: u64 = p.node_stack.len()
+    loop {
+        let ty: tsblood.ast.NodeId = parse_type(mut p, src)
+        if p.token is .CloseBrace {
+            let k: tsblood.kind.Kind = p.scanner.re_scan_template_token(src)
+            p.token = k
+            let lit_pos: u32 = p.token_pos()
+            let lit_end: u32 = p.token_end()
+            let span_node: tsblood.ast.NodeId = p.arena.alloc(.TemplateLiteralTypeSpan, 0, lit_pos, lit_end, ty.raw, k.to_u16().to_u32(), tsblood.ast.NONE_NODE, tsblood.ast.NONE_NODE)
+            p.node_stack.push(span_node.raw)
+            let _ = p.next_token(src)
+            if k is .TemplateTail { break }
+        } else {
+            p.arena.add_diag(11, p.token_pos(), 0)
+            break
+        }
+    }
+    let spans: tsblood.ast.ListSpan = p.arena.push_list_from(mut p.node_stack, mark)
+    let end: u32 = p.token_end()
+    p.arena.alloc(.TemplateLiteralType, 0, pos, end, head.raw, spans.start, spans.len, tsblood.ast.NONE_NODE)
+}
+
+priv fn parse_type_query(mut p: Parser, src: [u8]) -> tsblood.ast.NodeId {
+    let pos: u32 = p.token_pos()
+    let _ = p.next_token(src)
+    let name: tsblood.ast.NodeId = if p.token is .ImportKeyword {
+        parse_import_type(mut p, src)
+    } else {
+        parse_entity_name(mut p, src)
+    }
+    let targs: tsblood.ast.ListSpan = if !p.has_line_break() && p.token is .LessThan {
+        parse_type_arguments(mut p, src)
+    } else {
+        tsblood.ast.ListSpan.empty()
+    }
+    let end: u32 = p.token_end()
+    p.arena.alloc(.TypeQuery, 0, pos, end, name.raw, targs.start, targs.len, tsblood.ast.NONE_NODE)
+}
+
+priv fn parse_import_type(mut p: Parser, src: [u8]) -> tsblood.ast.NodeId {
+    let pos: u32 = p.token_pos()
+    let _ = p.next_token(src)
+    let _ = p.expect(src, .OpenParen)
+    let arg: tsblood.ast.NodeId = parse_type(mut p, src)
+    if p.eat(src, .Comma) {
+        // Optional import attributes `{ with: { ... } }`
+        if !(p.token is .CloseParen) {
+            let _ = parse_type(mut p, src)
+        }
+    }
+    let _ = p.expect(src, .CloseParen)
+    let qual: tsblood.ast.NodeId = if p.eat(src, .Dot) {
+        parse_entity_name(mut p, src)
+    } else {
+        tsblood.ast.NodeId.none()
+    }
+    let targs: tsblood.ast.ListSpan = if p.token is .LessThan {
+        parse_type_arguments(mut p, src)
+    } else {
+        tsblood.ast.ListSpan.empty()
+    }
+    let end: u32 = p.token_end()
+    p.arena.alloc(.ImportType, 0, pos, end, arg.raw, qual.raw, targs.start, targs.len)
+}
+
+pub fn parse_entity_name(mut p: Parser, src: [u8]) -> tsblood.ast.NodeId {
+    let left: tsblood.ast.NodeId = parse_identifier_node(mut p, src)
+    while p.eat(src, .Dot) {
+        let pos: u32 = p.arena.nodes[left.raw.to_u64()].pos
+        let right: tsblood.ast.NodeId = parse_identifier_node(mut p, src)
+        let end: u32 = p.token_end()
+        left = p.arena.alloc(.QualifiedName, 0, pos, end, left.raw, right.raw, tsblood.ast.NONE_NODE, tsblood.ast.NONE_NODE)
+    }
+    left
+}
+
+priv fn parse_type_reference(mut p: Parser, src: [u8]) -> tsblood.ast.NodeId {
+    let pos: u32 = p.token_pos()
+    let name: tsblood.ast.NodeId = parse_entity_name(mut p, src)
+    let targs: tsblood.ast.ListSpan = if !p.has_line_break() && (p.token is .LessThan || p.token is .LessThanLessThan || p.token is .LessThanEquals) {
+        let _ = p.scanner.re_scan_less_than_token(src)
+        p.token = p.scanner.token
+        parse_type_arguments(mut p, src)
+    } else {
+        tsblood.ast.ListSpan.empty()
+    }
+    let end: u32 = p.token_end()
+    p.arena.alloc(.TypeReference, 0, pos, end, name.raw, targs.start, targs.len, tsblood.ast.NONE_NODE)
+}
+
+priv fn parse_tuple_type(mut p: Parser, src: [u8]) -> tsblood.ast.NodeId {
+    let pos: u32 = p.token_pos()
+    let _ = p.expect(src, .OpenBracket)
+    let mark: u64 = p.node_stack.len()
+    while !(p.token is .CloseBracket || p.token is .EndOfFile) {
+        let epos: u32 = p.token_pos()
+        let is_rest: bool = p.eat(src, .DotDotDot)
+        // Check named tuple member: `name?: T` or `name: T`
+        let is_named: bool = false
+        if is_identifier_name(p.token) {
+            let nxt: tsblood.kind.Kind = p.peek_next_kind(src)
+            if nxt is .Colon {
+                is_named = true
+            } else if nxt is .Question {
+                let snap: ParserSnapshot = p.mark()
+                let _ = p.next_token(src)
+                let _ = p.next_token(src)
+                if p.token is .Colon { is_named = true }
+                p.rewind(snap)
+            }
+        }
+        let elem: tsblood.ast.NodeId = if is_named {
+            let name: tsblood.ast.NodeId = parse_identifier_node(mut p, src)
+            let opt: u16 = if p.eat(src, .Question) { tsblood.ast.FLAG_OPTIONAL } else { 0 }
+            let flags: u16 = opt | (if is_rest { tsblood.ast.FLAG_REST } else { 0 })
+            let _ = p.expect(src, .Colon)
+            let ty: tsblood.ast.NodeId = parse_type(mut p, src)
+            let eend: u32 = p.token_end()
+            p.arena.alloc(.NamedTupleMember, flags, epos, eend, name.raw, ty.raw, tsblood.ast.NONE_NODE, tsblood.ast.NONE_NODE)
+        } else {
+            let ty: tsblood.ast.NodeId = parse_type(mut p, src)
+            if p.eat(src, .Question) {
+                let eend: u32 = p.token_end()
+                p.arena.alloc(.OptionalType, 0, epos, eend, ty.raw, tsblood.ast.NONE_NODE, tsblood.ast.NONE_NODE, tsblood.ast.NONE_NODE)
+            } else if is_rest {
+                let eend: u32 = p.token_end()
+                p.arena.alloc(.RestType, 0, epos, eend, ty.raw, tsblood.ast.NONE_NODE, tsblood.ast.NONE_NODE, tsblood.ast.NONE_NODE)
+            } else {
+                ty
+            }
+        }
+        p.node_stack.push(elem.raw)
+        if !p.eat(src, .Comma) { break }
+    }
+    let end: u32 = p.token_end()
+    let _ = p.expect(src, .CloseBracket)
+    let elems: tsblood.ast.ListSpan = p.arena.push_list_from(mut p.node_stack, mark)
+    p.arena.alloc(.TupleType, 0, pos, end, elems.start, elems.len, tsblood.ast.NONE_NODE, tsblood.ast.NONE_NODE)
+}
+
+priv fn is_start_of_mapped_type(mut p: Parser, src: [u8]) -> bool {
+    let snap: ParserSnapshot = p.mark()
+    let _ = p.next_token(src) // skip `{`
+    if p.token is .Plus || p.token is .Minus {
+        let _ = p.next_token(src)
+        if !(p.token is .ReadonlyKeyword) { p.rewind(snap); return false }
+        let _ = p.next_token(src)
+    } else if p.token is .ReadonlyKeyword {
+        let _ = p.next_token(src)
+    }
+    if !(p.token is .OpenBracket) { p.rewind(snap); return false }
+    let _ = p.next_token(src)
+    if !is_identifier_name(p.token) { p.rewind(snap); return false }
+    let _ = p.next_token(src)
+    let ok: bool = p.token is .InKeyword
+    p.rewind(snap)
+    ok
+}
+
+priv fn parse_type_literal_or_mapped(mut p: Parser, src: [u8]) -> tsblood.ast.NodeId {
+    if is_start_of_mapped_type(mut p, src) {
+        return parse_mapped_type(mut p, src)
+    }
+    let pos: u32 = p.token_pos()
+    let _ = p.expect(src, .OpenBrace)
+    let members: tsblood.ast.ListSpan = parse_type_member_list(mut p, src)
+    let end: u32 = p.token_end()
+    let _ = p.expect(src, .CloseBrace)
+    p.arena.alloc(.TypeLiteral, 0, pos, end, members.start, members.len, tsblood.ast.NONE_NODE, tsblood.ast.NONE_NODE)
+}
+
+priv fn parse_mapped_type(mut p: Parser, src: [u8]) -> tsblood.ast.NodeId {
+    let pos: u32 = p.token_pos()
+    let _ = p.expect(src, .OpenBrace)
+    let flags: u16 = 0
+    if p.eat(src, .Plus) || p.eat(src, .Minus) {
+        let _ = p.expect(src, .ReadonlyKeyword)
+        flags |= tsblood.ast.FLAG_READONLY
+    } else if p.eat(src, .ReadonlyKeyword) {
+        flags |= tsblood.ast.FLAG_READONLY
+    }
+    let _ = p.expect(src, .OpenBracket)
+    let name: tsblood.ast.NodeId = parse_identifier_node(mut p, src)
+    let _ = p.expect(src, .InKeyword)
+    let constraint: tsblood.ast.NodeId = parse_type(mut p, src)
+    let name_ty: tsblood.ast.NodeId = if p.eat(src, .AsKeyword) {
+        parse_type(mut p, src)
+    } else {
+        tsblood.ast.NodeId.none()
+    }
+    let _ = p.expect(src, .CloseBracket)
+    if p.eat(src, .Plus) || p.eat(src, .Minus) {
+        let _ = p.expect(src, .Question)
+        flags |= tsblood.ast.FLAG_OPTIONAL
+    } else if p.eat(src, .Question) {
+        flags |= tsblood.ast.FLAG_OPTIONAL
+    }
+    let val_ty: tsblood.ast.NodeId = if p.eat(src, .Colon) {
+        parse_type(mut p, src)
+    } else {
+        tsblood.ast.NodeId.none()
+    }
+    let _ = p.eat(src, .Semicolon)
+    let end: u32 = p.token_end()
+    let _ = p.expect(src, .CloseBrace)
+    p.arena.alloc(.MappedType, flags, pos, end, name.raw, constraint.raw, name_ty.raw, val_ty.raw)
+}
+
+pub fn parse_type_member_list(mut p: Parser, src: [u8]) -> tsblood.ast.ListSpan {
+    let mark: u64 = p.node_stack.len()
+    while !(p.token is .CloseBrace || p.token is .EndOfFile) {
+        let before: u64 = p.scanner.pos
+        if p.eat(src, .Semicolon) || p.eat(src, .Comma) { continue }
+        let m: tsblood.ast.NodeId = parse_type_member(mut p, src)
+        p.node_stack.push(m.raw)
+        if p.token is .Semicolon || p.token is .Comma {
+            let _ = p.next_token(src)
+        }
+        if p.scanner.pos == before && !(p.token is .CloseBrace || p.token is .EndOfFile) {
+            let _ = p.next_token(src)
+        }
+    }
+    p.arena.push_list_from(mut p.node_stack, mark)
+}
+
+priv fn parse_type_member(mut p: Parser, src: [u8]) -> tsblood.ast.NodeId {
+    let pos: u32 = p.token_pos()
+    // Call signature: `(<T>)?(...) : R`
+    if p.token is .OpenParen || p.token is .LessThan {
+        let tparams: tsblood.ast.ListSpan = parse_type_parameters(mut p, src)
+        let params: tsblood.ast.ListSpan = parse_parameter_list(mut p, src)
+        let ret: tsblood.ast.NodeId = if p.eat(src, .Colon) { parse_return_type(mut p, src) } else { tsblood.ast.NodeId.none() }
+        let end: u32 = p.token_end()
+        return p.arena.alloc(.CallSignature, 0, pos, end, tparams.start, params.start, params.len, ret.raw)
+    }
+    // Construct signature: `new (<T>)?(...) : R`
+    if p.token is .NewKeyword {
+        let nxt: tsblood.kind.Kind = p.peek_next_kind(src)
+        if nxt is .OpenParen || nxt is .LessThan {
+            let _ = p.next_token(src)
+            let tparams: tsblood.ast.ListSpan = parse_type_parameters(mut p, src)
+            let params: tsblood.ast.ListSpan = parse_parameter_list(mut p, src)
+            let ret: tsblood.ast.NodeId = if p.eat(src, .Colon) { parse_return_type(mut p, src) } else { tsblood.ast.NodeId.none() }
+            let end: u32 = p.token_end()
+            return p.arena.alloc(.ConstructSignature, 0, pos, end, tparams.start, params.start, params.len, ret.raw)
+        }
+    }
+    let flags: u16 = 0
+    if p.token is .ReadonlyKeyword {
+        let nxt: tsblood.kind.Kind = p.peek_next_kind(src)
+        if !(nxt is .Colon || nxt is .Question || nxt is .OpenParen || nxt is .LessThan || nxt is .Semicolon || nxt is .Comma || nxt is .CloseBrace) {
+            let _ = p.next_token(src)
+            flags |= tsblood.ast.FLAG_READONLY
+        }
+    }
+    // Index signature: `[key: string]: T`
+    if p.token is .OpenBracket && is_index_signature(mut p, src) {
+        let _ = p.next_token(src)
+        let param_name: tsblood.ast.NodeId = parse_identifier_node(mut p, src)
+        let _ = p.expect(src, .Colon)
+        let key_ty: tsblood.ast.NodeId = parse_type(mut p, src)
+        let _ = p.expect(src, .CloseBracket)
+        let val_ty: tsblood.ast.NodeId = if p.eat(src, .Colon) { parse_type(mut p, src) } else { tsblood.ast.NodeId.none() }
+        let end: u32 = p.token_end()
+        return p.arena.alloc(.IndexSignature, flags, pos, end, param_name.raw, key_ty.raw, val_ty.raw, tsblood.ast.NONE_NODE)
+    }
+    // Get/set accessor signature in interface/type literal
+    if (p.token is .GetKeyword || p.token is .SetKeyword) && !p.peek_next_has_line_break(src) {
+        let nxt: tsblood.kind.Kind = p.peek_next_kind(src)
+        if !(nxt is .Colon || nxt is .Question || nxt is .OpenParen || nxt is .LessThan || nxt is .Semicolon || nxt is .Comma || nxt is .CloseBrace) {
+            let is_get: bool = p.token is .GetKeyword
+            let _ = p.next_token(src)
+            let name: tsblood.ast.NodeId = parse_property_name(mut p, src)
+            let params: tsblood.ast.ListSpan = parse_parameter_list(mut p, src)
+            let ret: tsblood.ast.NodeId = if p.eat(src, .Colon) { parse_type(mut p, src) } else { tsblood.ast.NodeId.none() }
+            let end: u32 = p.token_end()
+            let k: tsblood.kind.Kind = if is_get { .GetAccessor } else { .SetAccessor }
+            return p.arena.alloc(k, flags, pos, end, name.raw, params.start, params.len, ret.raw)
+        }
+    }
+    let name: tsblood.ast.NodeId = parse_property_name(mut p, src)
+    if p.eat(src, .Question) { flags |= tsblood.ast.FLAG_OPTIONAL }
+    if p.token is .OpenParen || p.token is .LessThan {
+        let tparams: tsblood.ast.ListSpan = parse_type_parameters(mut p, src)
+        let params: tsblood.ast.ListSpan = parse_parameter_list(mut p, src)
+        let ret: tsblood.ast.NodeId = if p.eat(src, .Colon) { parse_return_type(mut p, src) } else { tsblood.ast.NodeId.none() }
+        let end: u32 = p.token_end()
+        let _ = tparams
+        return p.arena.alloc(.MethodSignature, flags, pos, end, name.raw, params.start, params.len, ret.raw)
+    }
+    let ty: tsblood.ast.NodeId = if p.eat(src, .Colon) { parse_type(mut p, src) } else { tsblood.ast.NodeId.none() }
+    let end: u32 = p.token_end()
+    p.arena.alloc(.PropertySignature, flags, pos, end, name.raw, ty.raw, tsblood.ast.NONE_NODE, tsblood.ast.NONE_NODE)
+}
+
+pub fn is_index_signature(mut p: Parser, src: [u8]) -> bool {
+    let snap: ParserSnapshot = p.mark()
+    let _ = p.next_token(src) // skip `[`
+    if p.token is .DotDotDot { p.rewind(snap); return false }
+    if !is_identifier_name(p.token) { p.rewind(snap); return false }
+    let _ = p.next_token(src)
+    let ok: bool = p.token is .Colon
+    p.rewind(snap)
+    ok
+}
+
+pub fn parse_type_parameters(mut p: Parser, src: [u8]) -> tsblood.ast.ListSpan {
+    if !(p.token is .LessThan) { return tsblood.ast.ListSpan.empty() }
+    let _ = p.next_token(src)
+    let mark: u64 = p.node_stack.len()
+    while !(p.token is .GreaterThan || p.token is .EndOfFile) {
+        let pos: u32 = p.token_pos()
+        let flags: u16 = 0
+        // Optional `const`, `in`, `out` modifiers on type parameters (TS 4.7/5.0)
+        loop {
+            if p.token is .ConstKeyword && is_identifier_name(p.peek_next_kind(src)) {
+                flags |= tsblood.ast.FLAG_CONST
+                let _ = p.next_token(src)
+                continue
+            }
+            if p.token is .InKeyword && is_identifier_name(p.peek_next_kind(src)) {
+                let _ = p.next_token(src)
+                continue
+            }
+            if p.token is .OutKeyword && is_identifier_name(p.peek_next_kind(src)) {
+                let _ = p.next_token(src)
+                continue
+            }
+            break
+        }
+        let name: tsblood.ast.NodeId = parse_identifier_node(mut p, src)
+        let constraint: tsblood.ast.NodeId = if p.eat(src, .ExtendsKeyword) {
+            parse_type(mut p, src)
+        } else {
+            tsblood.ast.NodeId.none()
+        }
+        let def_ty: tsblood.ast.NodeId = if p.eat(src, .Equals) {
+            parse_type(mut p, src)
+        } else {
+            tsblood.ast.NodeId.none()
+        }
+        let end: u32 = p.token_end()
+        let tp: tsblood.ast.NodeId = p.arena.alloc(.TypeParameter, flags, pos, end, name.raw, constraint.raw, def_ty.raw, tsblood.ast.NONE_NODE)
+        p.node_stack.push(tp.raw)
+        if !p.eat(src, .Comma) { break }
+    }
+    let _ = p.expect(src, .GreaterThan)
+    p.arena.push_list_from(mut p.node_stack, mark)
+}
+
+pub fn parse_type_arguments(mut p: Parser, src: [u8]) -> tsblood.ast.ListSpan {
+    if !(p.token is .LessThan) { return tsblood.ast.ListSpan.empty() }
+    let _ = p.next_token(src)
+    let mark: u64 = p.node_stack.len()
+    while !(p.token is .GreaterThan || p.token is .EndOfFile) {
+        let t: tsblood.ast.NodeId = parse_type(mut p, src)
+        p.node_stack.push(t.raw)
+        if !p.eat(src, .Comma) { break }
+    }
+    let _ = p.expect(src, .GreaterThan)
+    p.arena.push_list_from(mut p.node_stack, mark)
+}
+
+pub fn parse_parameter_list(mut p: Parser, src: [u8]) -> tsblood.ast.ListSpan {
+    let _ = p.expect(src, .OpenParen)
+    let mark: u64 = p.node_stack.len()
+    while !(p.token is .CloseParen || p.token is .EndOfFile) {
+        let pos: u32 = p.token_pos()
+        let _decs: tsblood.ast.ListSpan = parse_decorators(mut p, src)
+        let flags: u16 = 0
+        // Parameter property modifiers: public/private/protected/readonly/override
+        loop {
+            match p.token {
+                .PublicKeyword | .PrivateKeyword | .ProtectedKeyword | .ReadonlyKeyword | .OverrideKeyword => {
+                    let nxt: tsblood.kind.Kind = p.peek_next_kind(src)
+                    if !(nxt is .Colon || nxt is .Question || nxt is .Comma || nxt is .CloseParen || nxt is .Equals) {
+                        if p.token is .ReadonlyKeyword { flags |= tsblood.ast.FLAG_READONLY }
+                        else if p.token is .PrivateKeyword { flags |= tsblood.ast.FLAG_PRIVATE }
+                        else if p.token is .ProtectedKeyword { flags |= tsblood.ast.FLAG_PROTECTED }
+                        else if p.token is .OverrideKeyword { flags |= tsblood.ast.FLAG_OVERRIDE }
+                        let _ = p.next_token(src)
+                        continue
+                    }
+                    break
+                },
+                _ => break,
+            }
+        }
+        if p.eat(src, .DotDotDot) { flags |= tsblood.ast.FLAG_REST }
+        let name: tsblood.ast.NodeId = parse_binding_name(mut p, src)
+        if p.eat(src, .Question) { flags |= tsblood.ast.FLAG_OPTIONAL }
+        let ty: tsblood.ast.NodeId = if p.eat(src, .Colon) {
+            parse_type(mut p, src)
+        } else {
+            tsblood.ast.NodeId.none()
+        }
+        let init: tsblood.ast.NodeId = if p.eat(src, .Equals) {
+            parse_assignment_expression(mut p, src, true)
+        } else {
+            tsblood.ast.NodeId.none()
+        }
+        let end: u32 = p.token_end()
+        let param: tsblood.ast.NodeId = p.arena.alloc(.Parameter, flags, pos, end, name.raw, ty.raw, init.raw, tsblood.ast.NONE_NODE)
+        p.node_stack.push(param.raw)
+        if !p.eat(src, .Comma) { break }
+    }
+    let _ = p.expect(src, .CloseParen)
+    p.arena.push_list_from(mut p.node_stack, mark)
+}

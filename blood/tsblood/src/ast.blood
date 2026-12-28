@@ -1,0 +1,146 @@
+namespace tsblood.ast
+
+pub const NONE_NODE: u32 = 0xFFFF_FFFFu32
+
+// Compact node flags matching tsrs NodeFlags / ModifierFlags
+pub const FLAG_NONE: u16 = 0
+pub const FLAG_EXPORT: u16 = 1 << 0
+pub const FLAG_DEFAULT: u16 = 1 << 1
+pub const FLAG_DECLARE: u16 = 1 << 2
+pub const FLAG_ASYNC: u16 = 1 << 3
+pub const FLAG_ABSTRACT: u16 = 1 << 4
+pub const FLAG_STATIC: u16 = 1 << 5
+pub const FLAG_READONLY: u16 = 1 << 6
+pub const FLAG_CONST: u16 = 1 << 7
+pub const FLAG_LET: u16 = 1 << 8
+pub const FLAG_OPTIONAL: u16 = 1 << 9
+pub const FLAG_REST: u16 = 1 << 10
+pub const FLAG_OVERRIDE: u16 = 1 << 11
+pub const FLAG_GENERATOR: u16 = 1 << 12
+pub const FLAG_TYPE_ONLY: u16 = 1 << 13
+pub const FLAG_PRIVATE: u16 = 1 << 14
+pub const FLAG_PROTECTED: u16 = 1 << 15
+
+/// 32-bit handle into `AstArena.nodes`. `NONE_NODE` represents absent child.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct NodeId {
+    pub raw: u32
+}
+
+pub fn NodeId.none() -> NodeId { NodeId { raw: NONE_NODE } }
+pub fn NodeId.is_none(id: NodeId) -> bool { id.raw == NONE_NODE }
+pub fn NodeId.is_some(id: NodeId) -> bool { id.raw != NONE_NODE }
+
+/// Contiguous slice of child `NodeId` raw values inside `AstArena.children`.
+@derive(Copy, Eq, Show)
+pub struct ListSpan {
+    pub start: u32
+    pub len: u32
+}
+
+pub fn ListSpan.empty() -> ListSpan { ListSpan { start: 0, len: 0 } }
+
+/// Compact 28-byte AST node stored flat in `AstArena.nodes`.
+/// All references are 32-bit handles (`NodeId.raw` or `ListSpan` start/len).
+@derive(Copy, Eq, Show)
+pub struct AstNode {
+    pub kind: tsblood.kind.Kind
+    pub flags: u16
+    pub pos: u32
+    pub end: u32
+    pub a: u32
+    pub b: u32
+    pub c: u32
+    pub d: u32
+}
+
+@derive(Copy, Eq, Show)
+pub struct ParseDiag {
+    pub code: u16
+    pub pos: u32
+    pub len: u32
+}
+
+/// Flat arena owning all AST nodes, child lists, and diagnostics for one SourceFile.
+/// Zero interior mutability, zero RC, single owner during parse, freely borrowable after.
+pub struct AstArena {
+    pub nodes: Vec<AstNode>
+    pub children: Vec<u32>
+    pub diagnostics: Vec<ParseDiag>
+    pub root: NodeId
+    pub token_count: u32
+    pub identifier_count: u32
+}
+
+pub fn AstArena.with_source_len(src_len: u64) -> AstArena {
+    let est_nodes: u64 = (src_len / 18) + 64
+    let est_children: u64 = (src_len / 28) + 64
+    AstArena {
+        nodes: Vec.with_capacity(est_nodes),
+        children: Vec.with_capacity(est_children),
+        diagnostics: [],
+        root: NodeId.none(),
+        token_count: 0,
+        identifier_count: 0,
+    }
+}
+
+@inline
+pub fn AstArena.alloc(
+    mut arena: AstArena,
+    kind: tsblood.kind.Kind,
+    flags: u16,
+    pos: u32,
+    end: u32,
+    a: u32,
+    b: u32,
+    c: u32,
+    d: u32,
+) -> NodeId {
+    let idx: u32 = arena.nodes.len().to_u32()
+    arena.nodes.push(AstNode { kind, flags, pos, end, a, b, c, d })
+    NodeId { raw: idx }
+}
+
+@inline
+pub fn AstArena.push_list_from(mut arena: AstArena, mut stack: Vec<u32>, mark: u64) -> ListSpan {
+    let n: u64 = stack.len() - mark
+    if n == 0 {
+        return ListSpan.empty()
+    }
+    let start: u32 = arena.children.len().to_u32()
+    for i in mark..stack.len() {
+        arena.children.push(stack[i])
+    }
+    stack.truncate(mark)
+    ListSpan { start, len: n.to_u32() }
+}
+
+@inline
+pub fn AstArena.add_diag(mut arena: AstArena, code: u16, pos: u32, len: u32) {
+    arena.diagnostics.push(ParseDiag { code, pos, len })
+}
+
+@overflow(wrap)
+pub fn AstArena.checksum(arena: AstArena) -> u64 {
+    let h: u64 = 0xcbf29ce484222325u64
+    let p: u64 = 0x100000001b3u64
+    let n: u64 = arena.nodes.len()
+    h = (h ^ n) * p
+    h = (h ^ arena.children.len()) * p
+    h = (h ^ arena.diagnostics.len()) * p
+    for i in 0..n {
+        let nd: AstNode = arena.nodes[i]
+        let v: u64 = nd.kind.to_u16().to_u64()
+            | (nd.flags.to_u64() << 16)
+            | (nd.pos.to_u64() << 32)
+        h = (h ^ v) * p
+    }
+    h
+}
+
+pub fn AstArena.statement_count(arena: AstArena) -> u32 {
+    if arena.root.is_none() { return 0 }
+    let sf: AstNode = arena.nodes[arena.root.raw.to_u64()]
+    sf.b
+}

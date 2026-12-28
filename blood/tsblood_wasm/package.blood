@@ -1,0 +1,9 @@
+Package {
+    name: "tsblood-wasm"
+    src: "src"
+    entry: "tsblood_wasm.root"
+    deps: [Dep { name: "tsblood", caps: [] }]
+    caps: []
+    test_caps: []
+    ffi: Ffi { symbols: ["tsb_*"] }
+}

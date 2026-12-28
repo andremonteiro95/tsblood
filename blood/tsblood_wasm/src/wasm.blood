@@ -1,0 +1,57 @@
+namespace tsblood_wasm
+
+pub const P: u64 = 0x100000001b3u64
+pub const FNV0: u64 = 0xcbf29ce484222325u64
+
+@overflow(wrap)
+priv fn mix(h: u64, v: u64) -> u64 { (h ^ v) * P }
+
+/// Freestanding wasm32 export: scan `data` `iters` times.
+@overflow(wrap)
+@export("tsb_scan")
+pub fn tsb_scan(data: [u8], seed: u32, iters: u32) -> u64 {
+    let h: u64 = 0
+    let i: u64 = 0
+    while i < iters.to_u64() {
+        let (cnt, ck) = tsblood.scanner.scan_all_stats(data)
+        let call_ck: u64 = mix(cnt, ck)
+        h = h * P ^ (call_ck ^ seed.to_u64() ^ i)
+        i += 1
+    }
+    h
+}
+
+/// Freestanding wasm32 export: parse `data` into flat AstArena `iters` times.
+@overflow(wrap)
+@export("tsb_parse")
+pub fn tsb_parse(data: [u8], seed: u32, iters: u32) -> u64 {
+    let h: u64 = 0
+    let i: u64 = 0
+    while i < iters.to_u64() {
+        let arena: tsblood.ast.AstArena = tsblood.parser.parse_source_file(data)
+        let call_ck: u64 = mix(mix(arena.statement_count().to_u64(), arena.diagnostics.len()), arena.nodes.len())
+        h = h * P ^ (call_ck ^ seed.to_u64() ^ i)
+        i += 1
+    }
+    h
+}
+
+/// Freestanding wasm32 export: run Slice B checker micro-kernel `iters` times.
+/// Note: `ptr` = num_files, `len` = queries_per_file (no buffer needed).
+@overflow(wrap)
+@export("tsb_check")
+pub fn tsb_check(num_files: u32, queries_per_file: u32, seed: u32, iters: u32) -> u64 {
+    let g: tsblood.checker.SharedTypeGraph = tsblood.checker.build_workload(num_files, queries_per_file)
+    let h: u64 = 0
+    let i: u64 = 0
+    while i < iters.to_u64() {
+        let st: tsblood.checker.CheckStats = tsblood.checker.check_file_range_plain(g, 0, g.files.len())
+        let call_ck: u64 = mix(mix(st.passed, st.failed), st.checksum)
+        h = h * P ^ (call_ck ^ seed.to_u64() ^ i)
+        i += 1
+    }
+    h
+}
+
+@export("tsb_root")
+pub fn root() -> u32 { 0x54534231u32 }

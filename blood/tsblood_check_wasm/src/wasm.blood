@@ -1,0 +1,24 @@
+namespace tsblood_check_wasm
+
+pub const P: u64 = 0x100000001b3u64
+
+@overflow(wrap)
+priv fn mix(h: u64, v: u64) -> u64 { (h ^ v) * P }
+
+@overflow(wrap)
+@export("tsb_check")
+pub fn tsb_check(num_files: u32, queries_per_file: u32, seed: u32, iters: u32) -> u64 {
+    let g: tsblood.checker.SharedTypeGraph = tsblood.checker.build_workload(num_files, queries_per_file)
+    let h: u64 = 0
+    let i: u64 = 0
+    while i < iters.to_u64() {
+        let st: tsblood.checker.CheckStats = tsblood.checker.check_file_range_plain(g, 0, g.files.len())
+        let call_ck: u64 = mix(mix(st.passed, st.failed), st.checksum)
+        h = h * P ^ (call_ck ^ seed.to_u64() ^ i)
+        i += 1
+    }
+    h
+}
+
+@export("tsb_root")
+pub fn root() -> u32 { 0x54534232u32 }

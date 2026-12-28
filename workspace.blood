@@ -1,0 +1,3 @@
+Workspace {
+    members: ["blood/tsblood", "blood/tsblood_wasm", "blood/tsblood_check_wasm"]
+}

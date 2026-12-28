@@ -1,0 +1,12 @@
+[package]
+name = "tsrs_driver"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+tsrs_ast = { path = "../../.refs/tsrs/crates/tsrs_ast" }
+tsrs_core = { path = "../../.refs/tsrs/crates/tsrs_core" }
+tsrs_parser = { path = "../../.refs/tsrs/crates/tsrs_parser" }
+tsrs_scanner = { path = "../../.refs/tsrs/crates/tsrs_scanner" }
+rayon = "1"
+rustc-hash = "2"

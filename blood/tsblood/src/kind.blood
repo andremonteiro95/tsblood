@@ -1,0 +1,622 @@
+namespace tsblood.kind
+
+@derive(Copy, Eq, Ord, Hash, Show)
+@repr(u16)
+pub enum Kind {
+    // Special
+    Unknown
+    EndOfFile
+
+    // Literals
+    NumericLiteral
+    BigIntLiteral
+    StringLiteral
+    RegularExpressionLiteral
+    NoSubstitutionTemplateLiteral
+    TemplateHead
+    TemplateMiddle
+    TemplateTail
+
+    // Punctuation
+    OpenBrace
+    CloseBrace
+    OpenParen
+    CloseParen
+    OpenBracket
+    CloseBracket
+    Dot
+    DotDotDot
+    Semicolon
+    Comma
+    QuestionDot
+    LessThan
+    LessThanSlash
+    GreaterThan
+    LessThanEquals
+    GreaterThanEquals
+    EqualsEquals
+    ExclamationEquals
+    EqualsEqualsEquals
+    ExclamationEqualsEquals
+    EqualsGreaterThan
+    Plus
+    Minus
+    Asterisk
+    AsteriskAsterisk
+    Slash
+    Percent
+    PlusPlus
+    MinusMinus
+    LessThanLessThan
+    GreaterThanGreaterThan
+    GreaterThanGreaterThanGreaterThan
+    Ampersand
+    Bar
+    Caret
+    Exclamation
+    Tilde
+    AmpersandAmpersand
+    BarBar
+    Question
+    Colon
+    At
+    QuestionQuestion
+    Backtick
+    Hash
+    Equals
+    PlusEquals
+    MinusEquals
+    AsteriskEquals
+    AsteriskAsteriskEquals
+    SlashEquals
+    PercentEquals
+    LessThanLessThanEquals
+    GreaterThanGreaterThanEquals
+    GreaterThanGreaterThanGreaterThanEquals
+    AmpersandEquals
+    BarEquals
+    BarBarEquals
+    AmpersandAmpersandEquals
+    QuestionQuestionEquals
+    CaretEquals
+
+    // Identifiers
+    Identifier
+    PrivateIdentifier
+
+    // Reserved keywords
+    BreakKeyword
+    CaseKeyword
+    CatchKeyword
+    ClassKeyword
+    ConstKeyword
+    ContinueKeyword
+    DebuggerKeyword
+    DefaultKeyword
+    DeleteKeyword
+    DoKeyword
+    ElseKeyword
+    EnumKeyword
+    ExportKeyword
+    ExtendsKeyword
+    FalseKeyword
+    FinallyKeyword
+    ForKeyword
+    FunctionKeyword
+    IfKeyword
+    ImportKeyword
+    InKeyword
+    InstanceOfKeyword
+    NewKeyword
+    NullKeyword
+    ReturnKeyword
+    SuperKeyword
+    SwitchKeyword
+    ThisKeyword
+    ThrowKeyword
+    TrueKeyword
+    TryKeyword
+    TypeOfKeyword
+    VarKeyword
+    VoidKeyword
+    WhileKeyword
+    WithKeyword
+
+    // Strict mode reserved
+    ImplementsKeyword
+    InterfaceKeyword
+    LetKeyword
+    PackageKeyword
+    PrivateKeyword
+    ProtectedKeyword
+    PublicKeyword
+    StaticKeyword
+    YieldKeyword
+
+    // Contextual keywords
+    AbstractKeyword
+    AccessorKeyword
+    AsKeyword
+    AssertsKeyword
+    AssertKeyword
+    AnyKeyword
+    AsyncKeyword
+    AwaitKeyword
+    BigIntKeyword
+    BooleanKeyword
+    ConstructorKeyword
+    DeclareKeyword
+    DeferKeyword
+    GetKeyword
+    InferKeyword
+    IntrinsicKeyword
+    IsKeyword
+    KeyOfKeyword
+    ModuleKeyword
+    NamespaceKeyword
+    NeverKeyword
+    OutKeyword
+    ReadonlyKeyword
+    RequireKeyword
+    NumberKeyword
+    ObjectKeyword
+    SatisfiesKeyword
+    SetKeyword
+    SourceKeyword
+    StringKeyword
+    SymbolKeyword
+    TypeKeyword
+    UndefinedKeyword
+    UniqueKeyword
+    UnknownKeyword
+    UsingKeyword
+    FromKeyword
+    GlobalKeyword
+    OfKeyword
+    OverrideKeyword
+
+    // AST Node Kinds
+    SourceFile
+    Block
+    EmptyStatement
+    VariableStatement
+    VariableDeclarationList
+    VariableDeclaration
+    ExpressionStatement
+    IfStatement
+    DoStatement
+    WhileStatement
+    ForStatement
+    ForInStatement
+    ForOfStatement
+    ContinueStatement
+    BreakStatement
+    ReturnStatement
+    WithStatement
+    SwitchStatement
+    CaseClause
+    DefaultClause
+    LabeledStatement
+    ThrowStatement
+    TryStatement
+    CatchClause
+    DebuggerStatement
+
+    FunctionDeclaration
+    ClassDeclaration
+    InterfaceDeclaration
+    TypeAliasDeclaration
+    EnumDeclaration
+    EnumMember
+    ModuleDeclaration
+    ModuleBlock
+    ImportEqualsDeclaration
+    ImportDeclaration
+    ImportClause
+    NamespaceImport
+    NamedImports
+    ImportSpecifier
+    ExportAssignment
+    ExportDeclaration
+    NamedExports
+    NamespaceExport
+    ExportSpecifier
+
+    // Class & Object members
+    PropertyDeclaration
+    MethodDeclaration
+    Constructor
+    GetAccessor
+    SetAccessor
+    IndexSignature
+    ClassStaticBlockDeclaration
+    SemicolonClassElement
+    HeritageClause
+    ExpressionWithTypeArguments
+    Decorator
+
+    // Parameters & Bindings
+    Parameter
+    TypeParameter
+    ObjectBindingPattern
+    ArrayBindingPattern
+    BindingElement
+    SpreadElement
+    SpreadAssignment
+    PropertyAssignment
+    ShorthandPropertyAssignment
+    ComputedPropertyName
+
+    // Type Nodes
+    TypePredicate
+    TypeReference
+    FunctionType
+    ConstructorType
+    TypeQuery
+    TypeLiteral
+    ArrayType
+    TupleType
+    OptionalType
+    RestType
+    UnionType
+    IntersectionType
+    ConditionalType
+    InferType
+    ParenthesizedType
+    ThisType
+    TypeOperator
+    IndexedAccessType
+    MappedType
+    LiteralType
+    NamedTupleMember
+    TemplateLiteralType
+    TemplateLiteralTypeSpan
+    ImportType
+    PropertySignature
+    MethodSignature
+    CallSignature
+    ConstructSignature
+    QualifiedName
+
+    // Expressions
+    ArrayLiteralExpression
+    ObjectLiteralExpression
+    PropertyAccessExpression
+    ElementAccessExpression
+    CallExpression
+    NewExpression
+    TaggedTemplateExpression
+    TypeAssertionExpression
+    ParenthesizedExpression
+    FunctionExpression
+    ArrowFunction
+    DeleteExpression
+    TypeOfExpression
+    VoidExpression
+    AwaitExpression
+    PrefixUnaryExpression
+    PostfixUnaryExpression
+    BinaryExpression
+    ConditionalExpression
+    TemplateExpression
+    TemplateSpan
+    YieldExpression
+    ClassExpression
+    AsExpression
+    NonNullExpression
+    SatisfiesExpression
+    MetaProperty
+    OmittedExpression
+    JsxElement
+}
+
+@inline
+pub fn Kind.to_u16(k: Kind) -> u16 {
+    match k {
+        .Unknown => 0,
+        .EndOfFile => 1,
+        .NumericLiteral => 2,
+        .BigIntLiteral => 3,
+        .StringLiteral => 4,
+        .RegularExpressionLiteral => 5,
+        .NoSubstitutionTemplateLiteral => 6,
+        .TemplateHead => 7,
+        .TemplateMiddle => 8,
+        .TemplateTail => 9,
+        .OpenBrace => 10,
+        .CloseBrace => 11,
+        .OpenParen => 12,
+        .CloseParen => 13,
+        .OpenBracket => 14,
+        .CloseBracket => 15,
+        .Dot => 16,
+        .DotDotDot => 17,
+        .Semicolon => 18,
+        .Comma => 19,
+        .QuestionDot => 20,
+        .LessThan => 21,
+        .LessThanSlash => 22,
+        .GreaterThan => 23,
+        .LessThanEquals => 24,
+        .GreaterThanEquals => 25,
+        .EqualsEquals => 26,
+        .ExclamationEquals => 27,
+        .EqualsEqualsEquals => 28,
+        .ExclamationEqualsEquals => 29,
+        .EqualsGreaterThan => 30,
+        .Plus => 31,
+        .Minus => 32,
+        .Asterisk => 33,
+        .AsteriskAsterisk => 34,
+        .Slash => 35,
+        .Percent => 36,
+        .PlusPlus => 37,
+        .MinusMinus => 38,
+        .LessThanLessThan => 39,
+        .GreaterThanGreaterThan => 40,
+        .GreaterThanGreaterThanGreaterThan => 41,
+        .Ampersand => 42,
+        .Bar => 43,
+        .Caret => 44,
+        .Exclamation => 45,
+        .Tilde => 46,
+        .AmpersandAmpersand => 47,
+        .BarBar => 48,
+        .Question => 49,
+        .Colon => 50,
+        .At => 51,
+        .QuestionQuestion => 52,
+        .Backtick => 53,
+        .Hash => 54,
+        .Equals => 55,
+        .PlusEquals => 56,
+        .MinusEquals => 57,
+        .AsteriskEquals => 58,
+        .AsteriskAsteriskEquals => 59,
+        .SlashEquals => 60,
+        .PercentEquals => 61,
+        .LessThanLessThanEquals => 62,
+        .GreaterThanGreaterThanEquals => 63,
+        .GreaterThanGreaterThanGreaterThanEquals => 64,
+        .AmpersandEquals => 65,
+        .BarEquals => 66,
+        .BarBarEquals => 67,
+        .AmpersandAmpersandEquals => 68,
+        .QuestionQuestionEquals => 69,
+        .CaretEquals => 70,
+        .Identifier => 71,
+        .PrivateIdentifier => 72,
+        .BreakKeyword => 73,
+        .CaseKeyword => 74,
+        .CatchKeyword => 75,
+        .ClassKeyword => 76,
+        .ConstKeyword => 77,
+        .ContinueKeyword => 78,
+        .DebuggerKeyword => 79,
+        .DefaultKeyword => 80,
+        .DeleteKeyword => 81,
+        .DoKeyword => 82,
+        .ElseKeyword => 83,
+        .EnumKeyword => 84,
+        .ExportKeyword => 85,
+        .ExtendsKeyword => 86,
+        .FalseKeyword => 87,
+        .FinallyKeyword => 88,
+        .ForKeyword => 89,
+        .FunctionKeyword => 90,
+        .IfKeyword => 91,
+        .ImportKeyword => 92,
+        .InKeyword => 93,
+        .InstanceOfKeyword => 94,
+        .NewKeyword => 95,
+        .NullKeyword => 96,
+        .ReturnKeyword => 97,
+        .SuperKeyword => 98,
+        .SwitchKeyword => 99,
+        .ThisKeyword => 100,
+        .ThrowKeyword => 101,
+        .TrueKeyword => 102,
+        .TryKeyword => 103,
+        .TypeOfKeyword => 104,
+        .VarKeyword => 105,
+        .VoidKeyword => 106,
+        .WhileKeyword => 107,
+        .WithKeyword => 108,
+        .ImplementsKeyword => 109,
+        .InterfaceKeyword => 110,
+        .LetKeyword => 111,
+        .PackageKeyword => 112,
+        .PrivateKeyword => 113,
+        .ProtectedKeyword => 114,
+        .PublicKeyword => 115,
+        .StaticKeyword => 116,
+        .YieldKeyword => 117,
+        .AbstractKeyword => 118,
+        .AccessorKeyword => 119,
+        .AsKeyword => 120,
+        .AssertsKeyword => 121,
+        .AssertKeyword => 122,
+        .AnyKeyword => 123,
+        .AsyncKeyword => 124,
+        .AwaitKeyword => 125,
+        .BigIntKeyword => 126,
+        .BooleanKeyword => 127,
+        .ConstructorKeyword => 128,
+        .DeclareKeyword => 129,
+        .DeferKeyword => 130,
+        .GetKeyword => 131,
+        .InferKeyword => 132,
+        .IntrinsicKeyword => 133,
+        .IsKeyword => 134,
+        .KeyOfKeyword => 135,
+        .ModuleKeyword => 136,
+        .NamespaceKeyword => 137,
+        .NeverKeyword => 138,
+        .OutKeyword => 139,
+        .ReadonlyKeyword => 140,
+        .RequireKeyword => 141,
+        .NumberKeyword => 142,
+        .ObjectKeyword => 143,
+        .SatisfiesKeyword => 144,
+        .SetKeyword => 145,
+        .SourceKeyword => 146,
+        .StringKeyword => 147,
+        .SymbolKeyword => 148,
+        .TypeKeyword => 149,
+        .UndefinedKeyword => 150,
+        .UniqueKeyword => 151,
+        .UnknownKeyword => 152,
+        .UsingKeyword => 153,
+        .FromKeyword => 154,
+        .GlobalKeyword => 155,
+        .OfKeyword => 156,
+        .OverrideKeyword => 157,
+        .SourceFile => 200,
+        .Block => 201,
+        .EmptyStatement => 202,
+        .VariableStatement => 203,
+        .VariableDeclarationList => 204,
+        .VariableDeclaration => 205,
+        .ExpressionStatement => 206,
+        .IfStatement => 207,
+        .DoStatement => 208,
+        .WhileStatement => 209,
+        .ForStatement => 210,
+        .ForInStatement => 211,
+        .ForOfStatement => 212,
+        .ContinueStatement => 213,
+        .BreakStatement => 214,
+        .ReturnStatement => 215,
+        .WithStatement => 216,
+        .SwitchStatement => 217,
+        .CaseClause => 218,
+        .DefaultClause => 219,
+        .LabeledStatement => 220,
+        .ThrowStatement => 221,
+        .TryStatement => 222,
+        .CatchClause => 223,
+        .DebuggerStatement => 224,
+        .FunctionDeclaration => 225,
+        .ClassDeclaration => 226,
+        .InterfaceDeclaration => 227,
+        .TypeAliasDeclaration => 228,
+        .EnumDeclaration => 229,
+        .EnumMember => 230,
+        .ModuleDeclaration => 231,
+        .ModuleBlock => 232,
+        .ImportEqualsDeclaration => 233,
+        .ImportDeclaration => 234,
+        .ImportClause => 235,
+        .NamespaceImport => 236,
+        .NamedImports => 237,
+        .ImportSpecifier => 238,
+        .ExportAssignment => 239,
+        .ExportDeclaration => 240,
+        .NamedExports => 241,
+        .NamespaceExport => 242,
+        .ExportSpecifier => 243,
+        .PropertyDeclaration => 244,
+        .MethodDeclaration => 245,
+        .Constructor => 246,
+        .GetAccessor => 247,
+        .SetAccessor => 248,
+        .IndexSignature => 249,
+        .ClassStaticBlockDeclaration => 250,
+        .SemicolonClassElement => 251,
+        .HeritageClause => 252,
+        .ExpressionWithTypeArguments => 253,
+        .Decorator => 254,
+        .Parameter => 255,
+        .TypeParameter => 256,
+        .ObjectBindingPattern => 257,
+        .ArrayBindingPattern => 258,
+        .BindingElement => 259,
+        .SpreadElement => 260,
+        .SpreadAssignment => 261,
+        .PropertyAssignment => 262,
+        .ShorthandPropertyAssignment => 263,
+        .ComputedPropertyName => 264,
+        .TypePredicate => 265,
+        .TypeReference => 266,
+        .FunctionType => 267,
+        .ConstructorType => 268,
+        .TypeQuery => 269,
+        .TypeLiteral => 270,
+        .ArrayType => 271,
+        .TupleType => 272,
+        .OptionalType => 273,
+        .RestType => 274,
+        .UnionType => 275,
+        .IntersectionType => 276,
+        .ConditionalType => 277,
+        .InferType => 278,
+        .ParenthesizedType => 279,
+        .ThisType => 280,
+        .TypeOperator => 281,
+        .IndexedAccessType => 282,
+        .MappedType => 283,
+        .LiteralType => 284,
+        .NamedTupleMember => 285,
+        .TemplateLiteralType => 286,
+        .TemplateLiteralTypeSpan => 287,
+        .ImportType => 288,
+        .PropertySignature => 289,
+        .MethodSignature => 290,
+        .CallSignature => 291,
+        .ConstructSignature => 292,
+        .QualifiedName => 293,
+        .ArrayLiteralExpression => 294,
+        .ObjectLiteralExpression => 295,
+        .PropertyAccessExpression => 296,
+        .ElementAccessExpression => 297,
+        .CallExpression => 298,
+        .NewExpression => 299,
+        .TaggedTemplateExpression => 300,
+        .TypeAssertionExpression => 301,
+        .ParenthesizedExpression => 302,
+        .FunctionExpression => 303,
+        .ArrowFunction => 304,
+        .DeleteExpression => 305,
+        .TypeOfExpression => 306,
+        .VoidExpression => 307,
+        .AwaitExpression => 308,
+        .PrefixUnaryExpression => 309,
+        .PostfixUnaryExpression => 310,
+        .BinaryExpression => 311,
+        .ConditionalExpression => 312,
+        .TemplateExpression => 313,
+        .TemplateSpan => 314,
+        .YieldExpression => 315,
+        .ClassExpression => 316,
+        .AsExpression => 317,
+        .NonNullExpression => 318,
+        .SatisfiesExpression => 319,
+        .MetaProperty => 320,
+        .OmittedExpression => 321,
+        .JsxElement => 322,
+    }
+}
+
+@inline
+pub fn Kind.is_keyword(k: Kind) -> bool {
+    let v: u16 = k.to_u16()
+    v >= 73 && v <= 157
+}
+
+@inline
+pub fn Kind.is_identifier_or_keyword(k: Kind) -> bool {
+    let v: u16 = k.to_u16()
+    v == 71 || (v >= 73 && v <= 157)
+}
+
+@inline
+pub fn Kind.is_assignment_operator(k: Kind) -> bool {
+    let v: u16 = k.to_u16()
+    v >= 55 && v <= 70
+}
+
+@inline
+pub fn Kind.is_contextual_keyword(k: Kind) -> bool {
+    let v: u16 = k.to_u16()
+    v >= 109 && v <= 157
+}

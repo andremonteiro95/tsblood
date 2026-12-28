@@ -1,0 +1,10 @@
+[workspace]
+resolver = "3"
+members = ["tsrs_driver"]
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+debug = false

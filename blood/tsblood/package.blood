@@ -1,0 +1,5 @@
+Package {
+    name: "tsblood"
+    src: "src"
+    entry: "tsblood.main"
+}
